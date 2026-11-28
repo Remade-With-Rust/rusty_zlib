@@ -1997,9 +1997,8 @@ fn build_tree<const N: usize>(state: &mut State, desc: &mut TreeDesc<N>) {
         debug_assert!(node >= 0);
         let node = node as usize;
 
-        heap.heap[heap.heap_len] = node as u32;
+        heap.heap[heap.heap_len] = Heap::<N>::entry(1, 0, node);
         *tree[node].freq_mut() = 1;
-        heap.depth[node] = 0;
         state.opt_len -= 1;
         if !stree.is_empty() {
             state.static_len -= stree[node].len() as usize;
@@ -2015,7 +2014,7 @@ fn build_tree<const N: usize>(state: &mut State, desc: &mut TreeDesc<N>) {
     // establish sub-heaps of increasing lengths:
     let mut n = heap.heap_len / 2;
     while n >= 1 {
-        heap.pqdownheap(tree, n);
+        heap.pqdownheap(n);
         n -= 1;
     }
 
@@ -3031,15 +3030,24 @@ const fn compress_bound_help(source_len: usize, wrap_len: usize) -> usize {
 /// positions inside `heap[heap_max..N]` matter, so the tree is identical.
 #[derive(Clone)]
 struct Heap<const N: usize> {
-    heap: [u32; N],
+    /// `heap[1..=heap_len]` holds packed entries, see [`Heap::entry`]: the node's heap
+    /// key `freq << 8 | depth` in the high 32 bits and the node index in the low 32 bits.
+    /// `heap[heap_max..N]` holds plain node indices, sorted by frequency.
+    ///
+    /// House delta (rusty_zlib): upstream kept node indices only and re-read
+    /// `tree[n].freq` and `depth[n]` (two bounds-checked loads, a shift and an or) for
+    /// every comparison in `pqdownheap`. A node's frequency and depth never change while
+    /// it is in the heap (they are written once, before the node is inserted), so the
+    /// key is carried in the entry and compared directly. Comparisons look only at the
+    /// key, exactly as upstream did, so ties resolve identically and the tree is
+    /// byte-identical. The separate `depth` array is gone.
+    heap: [u64; N],
 
     /// number of elements in the heap
     heap_len: usize,
 
     /// element of the largest frequency
     heap_max: usize,
-
-    depth: [u8; N],
 }
 
 impl<const N: usize> Heap<N> {
@@ -3049,8 +3057,24 @@ impl<const N: usize> Heap<N> {
             heap: [0; N],
             heap_len: 0,
             heap_max: 0,
-            depth: [0; N],
         }
+    }
+
+    /// Pack a node's heap key (`freq << 8 | depth`, the order upstream sorts on) and its
+    /// index into one heap entry.
+    #[inline(always)]
+    const fn entry(freq: u16, depth: u8, node: usize) -> u64 {
+        ((((freq as u32) << 8) | depth as u32) as u64) << 32 | node as u64
+    }
+
+    #[inline(always)]
+    const fn key(entry: u64) -> u32 {
+        (entry >> 32) as u32
+    }
+
+    #[inline(always)]
+    const fn node(entry: u64) -> usize {
+        entry as u32 as usize
     }
 
     /// Construct the initial heap, with least frequent element in
@@ -3064,9 +3088,8 @@ impl<const N: usize> Heap<N> {
         for (n, node) in tree.iter_mut().enumerate() {
             if node.freq() > 0 {
                 self.heap_len += 1;
-                self.heap[self.heap_len] = n as u32;
+                self.heap[self.heap_len] = Self::entry(node.freq(), 0, n);
                 max_code = n as isize;
-                self.depth[n] = 0;
             } else {
                 *node.len_mut() = 0;
             }
@@ -3078,42 +3101,33 @@ impl<const N: usize> Heap<N> {
     /// Index within the heap array of least frequent node in the Huffman tree
     const SMALLEST: usize = 1;
 
-    fn pqdownheap(&mut self, tree: &[Value], mut k: usize) {
-        /* tree: the tree to restore */
+    fn pqdownheap(&mut self, mut k: usize) {
         /* k: node to move down */
 
-        // Given the index $i of a node in the tree, pack the node's frequency and depth
-        // into a single integer. The heap ordering logic uses a primary sort on frequency
-        // and a secondary sort on depth, so packing both into one integer makes it
-        // possible to sort with fewer comparison operations.
-        macro_rules! freq_and_depth {
-            ($i:expr) => {
-                (tree[$i as usize].freq() as u32) << 8 | self.depth[$i as usize] as u32
-            };
-        }
-
+        // The heap ordering logic uses a primary sort on frequency and a secondary sort on
+        // depth; `Self::key` holds both packed into one integer.
         let v = self.heap[k];
-        let v_val = freq_and_depth!(v);
+        let v_val = Self::key(v);
         let mut j = k << 1; /* left son of k */
 
         while j <= self.heap_len {
             /* Set j to the smallest of the two sons: */
-            let mut j_val = freq_and_depth!(self.heap[j]);
+            let mut j_entry = self.heap[j];
             if j < self.heap_len {
-                let j1_val = freq_and_depth!(self.heap[j + 1]);
-                if j1_val <= j_val {
+                let j1_entry = self.heap[j + 1];
+                if Self::key(j1_entry) <= Self::key(j_entry) {
                     j += 1;
-                    j_val = j1_val;
+                    j_entry = j1_entry;
                 }
             }
 
             /* Exit if v is smaller than both sons */
-            if v_val <= j_val {
+            if v_val <= Self::key(j_entry) {
                 break;
             }
 
             /* Exchange v with the smallest son */
-            self.heap[k] = self.heap[j];
+            self.heap[k] = j_entry;
             k = j;
 
             /* And continue down the tree, setting j to the left son of k */
@@ -3124,13 +3138,13 @@ impl<const N: usize> Heap<N> {
     }
 
     /// Remove the smallest element from the heap and recreate the heap with
-    /// one less element. Updates heap and heap_len.
-    fn pqremove(&mut self, tree: &[Value]) -> u32 {
+    /// one less element. Updates heap and heap_len. Returns the packed entry.
+    fn pqremove(&mut self) -> u64 {
         let top = self.heap[Self::SMALLEST];
         self.heap[Self::SMALLEST] = self.heap[self.heap_len];
         self.heap_len -= 1;
 
-        self.pqdownheap(tree, Self::SMALLEST);
+        self.pqdownheap(Self::SMALLEST);
 
         top
     }
@@ -3138,26 +3152,29 @@ impl<const N: usize> Heap<N> {
     /// Construct the Huffman tree by repeatedly combining the least two frequent nodes.
     fn construct_huffman_tree(&mut self, tree: &mut [Value], mut node: usize) {
         loop {
-            let n = self.pqremove(tree) as usize; /* n = node of least frequency */
-            let m = self.heap[Self::SMALLEST] as usize; /* m = node of next least frequency */
+            let n_entry = self.pqremove(); /* n = node of least frequency */
+            let m_entry = self.heap[Self::SMALLEST]; /* m = node of next least frequency */
+            let n = Self::node(n_entry);
+            let m = Self::node(m_entry);
 
             self.heap_max -= 1;
-            self.heap[self.heap_max] = n as u32; /* keep the nodes sorted by frequency */
+            self.heap[self.heap_max] = n as u64; /* keep the nodes sorted by frequency */
             self.heap_max -= 1;
-            self.heap[self.heap_max] = m as u32;
+            self.heap[self.heap_max] = m as u64;
 
             /* Create a new node father of n and m */
-            *tree[node].freq_mut() = tree[n].freq() + tree[m].freq();
-            self.depth[node] = Ord::max(self.depth[n], self.depth[m]) + 1;
+            let freq = tree[n].freq() + tree[m].freq();
+            *tree[node].freq_mut() = freq;
+            let depth = Ord::max(Self::key(n_entry) as u8, Self::key(m_entry) as u8) + 1;
 
             *tree[n].dad_mut() = node as u16;
             *tree[m].dad_mut() = node as u16;
 
             /* and insert the new node in the heap */
-            self.heap[Self::SMALLEST] = node as u32;
+            self.heap[Self::SMALLEST] = Self::entry(freq, depth, node);
             node += 1;
 
-            self.pqdownheap(tree, Self::SMALLEST);
+            self.pqdownheap(Self::SMALLEST);
 
             if self.heap_len < 2 {
                 break;
@@ -3165,7 +3182,7 @@ impl<const N: usize> Heap<N> {
         }
 
         self.heap_max -= 1;
-        self.heap[self.heap_max] = self.heap[Self::SMALLEST];
+        self.heap[self.heap_max] = Self::node(self.heap[Self::SMALLEST]) as u64;
     }
 }
 
