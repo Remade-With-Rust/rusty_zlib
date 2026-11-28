@@ -6,7 +6,7 @@ readme = "README.md"
 license = "Zlib"
 repository = "https://github.com/trifectatechfoundation/zlib-rs"
 homepage = "https://github.com/trifectatechfoundation/zlib-rs"
-publish = true
+publish = false # house: a C-ABI build target, not for crates.io -- that name belongs to another project
 description = "A memory-safe zlib implementation written in rust"
 rust-version = "1.75" # MSRV
 
