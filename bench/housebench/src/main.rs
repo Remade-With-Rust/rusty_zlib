@@ -66,20 +66,24 @@ fn main() {
             }
             report("d", -1, &mut t, len, len, h);
         }
-        // Small-input workload: per-call fixed cost (init, zeroing) dominates here.
-        "k" | "kd" => {
-            let decode = a[1] == "kd";
+        // Small-input workloads: per-call fixed cost (init, zeroing) dominates here.
+        //   k / kd: 512 streams of 4 KiB.
+        //   p / pd: 163 streams of 12,800 bytes, the typical size of a PDF Flate stream
+        //           (rusty_pdf's corpus averages ~12.5 KB).
+        "k" | "kd" | "p" | "pd" => {
+            let decode = a[1].ends_with('d');
+            let chunk = if a[1].starts_with('p') { 12_800 } else { 4096 };
             let (level, iters, path) = if decode { (6, &a[2], &a[3]) } else { (a[2].parse().unwrap(), &a[3], &a[4]) };
             let iters: usize = iters.parse().unwrap();
             let input = std::fs::read(path).unwrap();
-            let chunks: Vec<&[u8]> = input[..2 << 20].chunks(4096).collect();
-            let mut out = vec![0u8; compress_bound(4096)];
+            let chunks: Vec<&[u8]> = input[..2 << 20].chunks(chunk).collect();
+            let mut out = vec![0u8; compress_bound(chunk)];
             let packed: Vec<Vec<u8>> = chunks.iter().map(|c| {
                 let (o, rc) = compress_slice(&mut out, c, DeflateConfig::new(level));
                 assert_eq!(rc, ReturnCode::Ok);
                 o.to_vec()
             }).collect();
-            let mut back = vec![0u8; 4096];
+            let mut back = vec![0u8; chunk];
             let mut t = Vec::with_capacity(iters);
             let (mut len, mut h) = (0, 0u64);
             for _ in 0..iters {

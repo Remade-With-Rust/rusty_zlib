@@ -11,7 +11,7 @@ set -e
 TAG=$1
 SRC=${2:-/mnt/f/coding/rusty_zlib}
 shift 2 2>/dev/null || shift $#
-WL=${*:-"c1 c6 c9 d6 k1 k6 s"}
+WL=${*:-"c1 c6 c9 d6 k1 k6 s p6 pd"}
 CARGO=$HOME/.cargo/bin/cargo
 CORPUS=/mnt/f/coding/rusty_zlib/silesia-small.tar
 mkdir -p /tmp/cg /tmp/cgtarget
@@ -30,11 +30,13 @@ for w in $WL; do
   case $w in
     c*) args="c ${w#c} 1 $CORPUS" ;;
     k*) args="k ${w#k} @ $CORPUS" ;;   # k6 = 512 x 4 KiB compress calls at L6
+    pd) args="pd @ $CORPUS" ;;         # pd = 163 x 12.8 KB decompress calls (PDF-sized)
+    p*) args="p ${w#p} @ $CORPUS" ;;   # p6 = 163 x 12.8 KB compress calls at L6
     s*) args="kd @ $CORPUS" ;;         # s  = 512 x 4 KiB decompress calls
     d*) args="d 1 /tmp/cg/silesia${w#d}.zlib" ;;
   esac
   case $w in
-    k*|s*)
+    k*|s*|p*)
       # These modes prepare (compress the chunks) before the timed loop, so the census is
       # the exact difference of a 2-iteration and a 1-iteration run: one timed pass only.
       o1=$(run /tmp/cg/${TAG}_${w}_1.out $(echo $args | sed 's/@/1/'))
