@@ -1514,7 +1514,12 @@ impl<'a> State<'a> {
             }
         };
 
-        let index = if dist < 256 { dist } else { 256 + (dist >> 7) };
+        // House delta (rusty_zlib): `dist` is a match distance minus one, so it is below
+        // 32768 and `dist >> 7` fits in 8 bits. Truncating to `u8` says so: the index is
+        // provably below `DIST_CODE.len()` (512) and the per-match bounds check is gone.
+        // For every valid distance the index is the same as upstream's.
+        debug_assert!(dist < 32768);
+        let index = if dist < 256 { dist } else { 256 + (dist >> 7) as u8 as usize };
         self::trees_tbl::DIST_CODE[index]
     }
 
