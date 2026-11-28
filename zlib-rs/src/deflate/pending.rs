@@ -78,6 +78,22 @@ impl<'a> Pending<'a> {
         self.pending += buf.len();
     }
 
+    /// Append the 8 little-endian bytes of `value`: the bit writer's full-word flush.
+    ///
+    /// House delta (rusty_zlib): `extend(&value.to_le_bytes())` paid the `remaining()`
+    /// assert and then two slice bounds checks for a length that is a constant 8. One
+    /// checked sub-slice proves the same range and the store is a single 8-byte write.
+    #[inline(always)]
+    #[track_caller]
+    pub fn extend_u64_le(&mut self, value: u64) {
+        let start = self.out + self.pending;
+        let dst = &mut self.buf.as_mut_slice()[start..][..8];
+        // SAFETY: `dst` is exactly 8 elements long (the indexing above checked it), and a
+        // `[u8; 8]` is a valid value for 8 `MaybeUninit<u8>`, which have alignment 1.
+        unsafe { core::ptr::write_unaligned(dst.as_mut_ptr().cast::<[u8; 8]>(), value.to_le_bytes()) };
+        self.pending += 8;
+    }
+
     pub(crate) unsafe fn from_raw_parts(ptr: *mut MaybeUninit<u8>, len: usize) -> Self {
         let buf = unsafe { WeakSliceMut::from_raw_parts_mut(ptr, len) };
 
