@@ -18,16 +18,22 @@ const ACCEPT_MASK: [u64; 8] = {
 /// at offset cur_match
 #[inline]
 pub fn longest_match(state: &crate::deflate::State, cur_match: u16) -> (usize, u16) {
-    longest_match_help::<false>(state, cur_match)
+    // The early-exit rule is a per-level constant: resolve it once per call so each level
+    // class gets its own body (and register allocation) with the test folded away.
+    if state.level < EARLY_EXIT_TRIGGER_LEVEL {
+        longest_match_help::<false, true>(state, cur_match)
+    } else {
+        longest_match_help::<false, false>(state, cur_match)
+    }
 }
 
 #[inline]
 pub fn longest_match_slow(state: &crate::deflate::State, cur_match: u16) -> (usize, u16) {
-    longest_match_help::<true>(state, cur_match)
+    longest_match_help::<true, false>(state, cur_match)
 }
 
 #[inline]
-fn longest_match_help<const SLOW: bool>(
+fn longest_match_help<const SLOW: bool, const EARLY_EXIT: bool>(
     state: &crate::deflate::State,
     mut cur_match: u16,
 ) -> (usize, u16) {
@@ -42,7 +48,6 @@ fn longest_match_help<const SLOW: bool>(
     let prev = &state.prev.as_slice()[..=wmask];
     let mut limit: Pos;
     let limit_base: Pos;
-    let early_exit: bool;
 
     let mut chain_length: u16;
     let mut best_len: usize;
@@ -53,12 +58,11 @@ fn longest_match_help<const SLOW: bool>(
     macro_rules! goto_next_in_chain {
         () => {
             chain_length -= 1;
-            if chain_length > 0 {
-                cur_match = prev[cur_match as usize & wmask];
-
-                if cur_match > limit {
-                    continue;
-                }
+            // The load is always in bounds (masked index), so doing it before the counter test
+            // costs nothing when the walk ends and lets both exits share one path.
+            cur_match = prev[cur_match as usize & wmask];
+            if chain_length > 0 && cur_match > limit {
+                continue;
             }
 
             return (best_len, match_start);
@@ -138,11 +142,9 @@ fn longest_match_help<const SLOW: bool>(
             mbase_end = mbase_end.wrapping_sub(match_offset as usize);
         }
 
-        early_exit = false;
     } else {
         // must initialize this variable
         limit_base = 0;
-        early_exit = state.level < EARLY_EXIT_TRIGGER_LEVEL;
     }
 
     let scan_start = window[strstart..].as_ptr();
@@ -228,19 +230,13 @@ fn longest_match_help<const SLOW: bool>(
                         u64::from_ne_bytes(core::slice::from_raw_parts(bs, 8).try_into().unwrap());
                     let cmp = (scan_val ^ match_val).to_le();
                     if cmp & accept_mask == 0 {
-                        // The two forms below compute the same `len`; they differ only in
-                        // how LLVM allocates registers around them. Measured (callgrind Ir vs
-                        // the tzcnt/shift/compare original): the first is -20.0M on c9 where
-                        // the second is -62.3M, while the second is +4.0M on c3 where the
-                        // first is -1.8M. SLOW is the instance inlined into deflate_slow.
-                        if SLOW {
-                            // Number of leading bytes that match; 8 when all of them do.
-                            let cmp_len = cmp.trailing_zeros() as usize / 8;
-                            if cmp_len < 8 {
-                                len = cmp_len;
-                            }
-                        } else if cmp != 0 {
-                            len = cmp.trailing_zeros() as usize / 8;
+                        // Number of leading bytes that match; 8 when all of them do. Taking
+                        // the zero-safe tzcnt here (rather than branching on `cmp != 0` first)
+                        // keeps LLVM from rewriting the test as `scan_val == match_val`, which
+                        // holds `match_val` live across the reject loop.
+                        let cmp_len = cmp.trailing_zeros() as usize / 8;
+                        if cmp_len < 8 {
+                            len = cmp_len;
                         }
                         // A nonzero `len` means the match is fully contained within the 8
                         // bytes just compared, so no compare256 is needed. Otherwise the first
@@ -361,7 +357,7 @@ fn longest_match_help<const SLOW: bool>(
             }
 
             mbase_end = mbase_start.wrapping_add(offset);
-        } else if !SLOW && early_exit {
+        } else if !SLOW && EARLY_EXIT {
             // The probability of finding a match later if we here is pretty low, so for
             // performance it's best to outright stop here for the lower compression levels
             break;
