@@ -100,10 +100,12 @@ pub fn deflate_medium(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockS
         insert_match(state, current_match);
 
         /* now, look ahead one */
+        // `window.filled().len() == window_size` (both are `2 * w_size`); comparing against
+        // the slice's own length lets LLVM drop the bounds checks of the insert below.
         if !early_exit
             && state.lookahead > MIN_LOOKAHEAD
             && ((current_match.strstart + current_match.match_length) as usize)
-                < (state.window_size - MIN_LOOKAHEAD)
+                < (state.window.filled().len() - MIN_LOOKAHEAD)
         {
             state.strstart = (current_match.strstart + current_match.match_length) as usize;
             hash_head = StandardHashCalc::quick_insert_string(state, state.strstart);
