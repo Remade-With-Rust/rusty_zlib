@@ -214,7 +214,9 @@ fn longest_match_help<const SLOW: bool, const EARLY_EXIT: bool>(
         // - >= 8: scan_end is bounded by `258 - (4 + 2 + 1)`, so an 8-byte read is in-bounds
         // - >= 4: scan_end is bounded by `258 - (2 + 1)`, so a 4-byte read is in-bounds
         // - >= 2: scan_end is bounded by `258 - 1`, so a 2-byte read is in-bounds
-        let mut len = 0;
+        // 8 = "the first 8 bytes all match, ask compare256". The short-best arm below sets it to
+        // the in-word match length (at most 7) or leaves it at 8; the other arm always leaves 8.
+        let mut len = 8;
         unsafe {
             if best_len < core::mem::size_of::<u64>() {
                 let scan_val = u64::from_ne_bytes(
@@ -234,18 +236,13 @@ fn longest_match_help<const SLOW: bool, const EARLY_EXIT: bool>(
                         u64::from_ne_bytes(core::slice::from_raw_parts(bs, 8).try_into().unwrap());
                     let cmp = (scan_val ^ match_val).to_le();
                     if cmp & accept_mask == 0 {
-                        // Number of leading bytes that match; 8 when all of them do. Taking
-                        // the zero-safe tzcnt here (rather than branching on `cmp != 0` first)
-                        // keeps LLVM from rewriting the test as `scan_val == match_val`, which
-                        // holds `match_val` live across the reject loop.
-                        let cmp_len = cmp.trailing_zeros() as usize / 8;
-                        if cmp_len < 8 {
-                            len = cmp_len;
-                        }
-                        // A nonzero `len` means the match is fully contained within the 8
-                        // bytes just compared, so no compare256 is needed. Otherwise the first
-                        // 8 bytes all matched and `len` stays 0: the compare256 call below
-                        // determines the full match length.
+                        // Number of leading bytes that match; 8 when all of them do (the
+                        // compare256 sentinel). Below 8 the match is fully contained within
+                        // the 8 bytes just compared, so no compare256 is needed. Taking the
+                        // zero-safe tzcnt (rather than branching on `cmp != 0` first) keeps
+                        // LLVM from rewriting the test as `scan_val == match_val`, which holds
+                        // `match_val` live across the reject loop.
+                        len = cmp.trailing_zeros() as usize / 8;
                         break;
                     }
                     goto_next_in_chain!();
@@ -262,7 +259,7 @@ fn longest_match_help<const SLOW: bool, const EARLY_EXIT: bool>(
         }
 
         // we know that there is at least some match. Now count how many bytes really match
-        if len == 0 {
+        if len == 8 {
             len = {
                 // SAFETY: cur_match is bounded by window_size - MIN_LOOKAHEAD, where MIN_LOOKAHEAD
                 // is 258 + 3 + 1, so 258-byte reads of mbase_start are in-bounds.
