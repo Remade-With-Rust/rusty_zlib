@@ -975,11 +975,12 @@ const fn encode_dist(dtree: &[Value], mut dist: u16) -> (u64, usize) {
     let mut match_bits = dnode.code() as u64;
     let mut match_bits_len = dnode.len() as usize;
     let extra = StaticTreeDesc::EXTRA_DBITS[code] as usize;
-    if extra != 0 {
-        dist -= self::trees_tbl::BASE_DIST[code];
-        match_bits |= (dist as u64) << match_bits_len;
-        match_bits_len += extra;
-    }
+    // House delta (rusty_zlib): upstream skipped this under `if extra != 0`. The codes
+    // without extra bits are 0..=3, where `BASE_DIST[code] == dist`, so the extra value
+    // is 0 and the or/add below are no-ops: the branch is unnecessary.
+    dist -= self::trees_tbl::BASE_DIST[code];
+    match_bits |= (dist as u64) << match_bits_len;
+    match_bits_len += extra;
 
     (match_bits, match_bits_len)
 }
