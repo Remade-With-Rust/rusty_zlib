@@ -437,7 +437,13 @@ pub fn init(stream: &mut z_stream, config: DeflateConfig) -> ReturnCode {
         return ReturnCode::StreamError;
     };
 
-    reset(stream)
+    // House delta: `head` was zeroed at allocation above, so the first reset must not
+    // clear it a second time (128 KiB of memset per init, i.e. per one-shot compress).
+    let ret = reset_keep(stream);
+    if ret == ReturnCode::Ok {
+        lm_init(stream.state, HeadState::AlreadyZeroed);
+    }
+    ret
 }
 
 pub fn params(stream: &mut DeflateStream, level: i32, strategy: Strategy) -> ReturnCode {
@@ -748,7 +754,7 @@ pub fn reset(stream: &mut DeflateStream) -> ReturnCode {
     let ret = reset_keep(stream);
 
     if ret == ReturnCode::Ok {
-        lm_init(stream.state);
+        lm_init(stream.state, HeadState::NeedsClear);
     }
 
     ret
@@ -787,11 +793,21 @@ pub fn reset_keep(stream: &mut DeflateStream) -> ReturnCode {
     ReturnCode::Ok
 }
 
-fn lm_init(state: &mut State) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeadState {
+    /// `head` was zeroed when the state was allocated (deflateInit).
+    AlreadyZeroed,
+    /// `head` may hold hash chains from earlier input (deflateReset).
+    NeedsClear,
+}
+
+fn lm_init(state: &mut State, head: HeadState) {
     state.window_size = 2 * state.w_size;
 
     // zlib uses CLEAR_HASH here
-    state.head.as_mut_slice().fill(0);
+    if head == HeadState::NeedsClear {
+        state.head.as_mut_slice().fill(0);
+    }
 
     // Set the default configuration parameters:
     lm_set_level(state, state.level);
