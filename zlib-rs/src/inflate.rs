@@ -1880,7 +1880,8 @@ impl State<'_> {
 /// # Safety
 ///
 /// `state.bit_reader` must have at least 15 bytes available to read, as
-/// indicated by `state.bit_reader.bytes_remaining() >= 15`
+/// indicated by `state.bit_reader.bytes_remaining() >= 15`, and `state.writer` must have
+/// at least `INFLATE_FAST_MIN_LEFT` bytes of room (`state.writer.remaining() >= 260`)
 unsafe fn inflate_fast_help(state: &mut State, start: usize) {
     #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
     if crate::cpu_features::is_enabled_avx2_and_bmi2() {
@@ -1895,7 +1896,8 @@ unsafe fn inflate_fast_help(state: &mut State, start: usize) {
 /// # Safety
 ///
 /// `state.bit_reader` must have at least 15 bytes available to read, as
-/// indicated by `state.bit_reader.bytes_remaining() >= 15`
+/// indicated by `state.bit_reader.bytes_remaining() >= 15`, and `state.writer` must have
+/// at least `INFLATE_FAST_MIN_LEFT` bytes of room (`state.writer.remaining() >= 260`)
 #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 #[target_feature(enable = "avx2")]
 #[target_feature(enable = "bmi2")]
@@ -1908,7 +1910,8 @@ unsafe fn inflate_fast_help_avx2(state: &mut State, start: usize) {
 /// # Safety
 ///
 /// `state.bit_reader` must have at least 15 bytes available to read, as
-/// indicated by `state.bit_reader.bytes_remaining() >= 15`
+/// indicated by `state.bit_reader.bytes_remaining() >= 15`, and `state.writer` must have
+/// at least `INFLATE_FAST_MIN_LEFT` bytes of room (`state.writer.remaining() >= 260`)
 unsafe fn inflate_fast_help_vanilla(state: &mut State, start: usize) {
     // SAFETY: `bytes_remaining` checked by our caller
     unsafe { inflate_fast_help_impl::<{ CpuFeatures::NONE }>(state, start) };
@@ -1917,7 +1920,8 @@ unsafe fn inflate_fast_help_vanilla(state: &mut State, start: usize) {
 /// # Safety
 ///
 /// `state.bit_reader` must have at least 15 bytes available to read, as
-/// indicated by `state.bit_reader.bytes_remaining() >= 15`
+/// indicated by `state.bit_reader.bytes_remaining() >= 15`, and `state.writer` must have
+/// at least `INFLATE_FAST_MIN_LEFT` bytes of room (`state.writer.remaining() >= 260`)
 #[inline(always)]
 unsafe fn inflate_fast_help_impl<const FEATURES: usize>(state: &mut State, _start: usize) {
     let mut bit_reader = BitReader::new(&[]);
@@ -1926,6 +1930,7 @@ unsafe fn inflate_fast_help_impl<const FEATURES: usize>(state: &mut State, _star
 
     let mut writer = Writer::new(&mut []);
     core::mem::swap(&mut writer, &mut state.writer);
+    debug_assert!(writer.remaining() >= INFLATE_FAST_MIN_LEFT);
 
     let lcode = state.len_table_ref();
     let dcode = state.dist_table_ref();
@@ -1994,13 +1999,20 @@ unsafe fn inflate_fast_help_impl<const FEATURES: usize>(state: &mut State, _star
             }
         };
 
+        // Output budget: every iteration of 'outer starts with `writer.remaining() >= 260`
+        // (INFLATE_FAST_MIN_LEFT; checked by both callers on entry and by the continuation
+        // test at the bottom). An iteration writes at most 2 literals here plus either one
+        // literal or one match of at most 258 bytes in 'dolen: 2 + 258 = 260. So each
+        // `push_unchecked` below has at least one byte of room.
         if here.op == 0 {
-            writer.push(here.val as u8);
+            // SAFETY: first byte of this iteration; see the output budget above.
+            unsafe { writer.push_unchecked(here.val as u8) };
             bit_reader.drop_bits(here.bits);
             here = lroot[(bit_reader.hold() & lmask) as usize];
 
             if here.op == 0 {
-                writer.push(here.val as u8);
+                // SAFETY: second byte of this iteration; see the output budget above.
+                unsafe { writer.push_unchecked(here.val as u8) };
                 bit_reader.drop_bits(here.bits);
                 here = lroot[(bit_reader.hold() & lmask) as usize];
             }
@@ -2011,7 +2023,8 @@ unsafe fn inflate_fast_help_impl<const FEATURES: usize>(state: &mut State, _star
             let op = here.op;
 
             if op == 0 {
-                writer.push(here.val as u8);
+                // SAFETY: at most the third byte of this iteration; see the output budget above.
+                unsafe { writer.push_unchecked(here.val as u8) };
             } else if op & 16 != 0 {
                 let op = op & MAX_BITS;
                 let mut len = here.val + bit_reader.bits(op as usize) as u16;

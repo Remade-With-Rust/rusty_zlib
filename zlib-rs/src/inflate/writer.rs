@@ -93,6 +93,19 @@ impl<'a> Writer<'a> {
         self.filled += 1;
     }
 
+    /// Appends one byte without a bounds check.
+    ///
+    /// # Safety
+    ///
+    /// `self.remaining() >= 1`, i.e. `self.filled < self.capacity()`.
+    #[inline(always)]
+    pub unsafe fn push_unchecked(&mut self, byte: u8) {
+        debug_assert!(self.filled < self.capacity());
+        // SAFETY: the caller guarantees `filled < capacity`, so the write is inside `buf`.
+        unsafe { self.buf.as_mut_ptr().add(self.filled).write(MaybeUninit::new(byte)) };
+        self.filled += 1;
+    }
+
     /// Appends data to the buffer
     #[inline(always)]
     pub fn extend(&mut self, buf: &[u8]) {
