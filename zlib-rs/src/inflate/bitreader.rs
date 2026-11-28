@@ -7,7 +7,10 @@ pub(crate) struct BitReader<'a> {
     ptr: *const u8,
     end: *const u8,
     bit_buffer: u64,
-    bits_used: u8,
+    /// Number of valid bits in `bit_buffer` (0..=63). Stored as `usize` rather than `u8`: as a
+    /// byte field LLVM kept it spliced into a wider register, and every `drop_bits` paid a
+    /// zero-extend plus a mask-and-merge to update it.
+    bits_used: usize,
     _marker: PhantomData<&'a [u8]>,
 }
 
@@ -64,7 +67,7 @@ impl<'a> BitReader<'a> {
 
     #[inline(always)]
     pub fn bits_in_buffer(&self) -> u8 {
-        self.bits_used
+        self.bits_used as u8
     }
 
     #[inline(always)]
@@ -79,12 +82,12 @@ impl<'a> BitReader<'a> {
 
     #[inline(always)]
     pub fn bytes_remaining_including_buffer(&self) -> usize {
-        (self.end as usize - self.ptr as usize) + (self.bits_used as usize >> 3)
+        (self.end as usize - self.ptr as usize) + (self.bits_used >> 3)
     }
 
     #[inline(always)]
     pub fn need_bits(&mut self, n: usize) -> Result<(), ReturnCode> {
-        while (self.bits_used as usize) < n {
+        while self.bits_used < n {
             self.pull_byte()?;
         }
 
@@ -129,7 +132,7 @@ impl<'a> BitReader<'a> {
         // this xor was previously a subtraction but was changed for performance reasons.
         // for bits_used between 0 and 63 (inclusive), it will always have the same behavior.
         let increment = (63 ^ self.bits_used) >> 3;
-        self.ptr = self.ptr.wrapping_add(increment as usize);
+        self.ptr = self.ptr.wrapping_add(increment);
         self.bits_used |= 56;
     }
 
@@ -144,7 +147,7 @@ impl<'a> BitReader<'a> {
     #[inline(always)]
     pub fn drop_bits(&mut self, n: u8) {
         self.bit_buffer >>= n;
-        self.bits_used -= n;
+        self.bits_used -= n as usize;
     }
 
     #[inline(always)]
@@ -175,7 +178,7 @@ impl<'a> BitReader<'a> {
     pub fn prime(&mut self, bits: u8, value: u64) {
         let value = value & ((1 << bits) - 1);
         self.bit_buffer += value << self.bits_used;
-        self.bits_used += bits;
+        self.bits_used += bits as usize;
     }
 
     #[inline(always)]
@@ -183,7 +186,7 @@ impl<'a> BitReader<'a> {
         let len = self.bits_used >> 3;
         // SAFETY: ptr is advanced whenever bits_used is incremented by 8, so this sub is always
         // in bounds.
-        self.ptr = unsafe { self.ptr.sub(len as usize) };
+        self.ptr = unsafe { self.ptr.sub(len) };
         self.bits_used -= len << 3;
         self.bit_buffer &= (1u64 << self.bits_used) - 1u64;
 
