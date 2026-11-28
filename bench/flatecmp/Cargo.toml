@@ -16,3 +16,5 @@ zlib-rs = { git = "https://github.com/Remade-With-Rust/rusty_zlib", tag = "v0.1.
 
 [profile.release]
 debug = true
+
+[workspace] # standalone bench crate, not a workspace member
