@@ -276,7 +276,41 @@ jobs:
 
       # Don't check the test crate (it would need a linker etc. to run build.rs).
       - name: Cargo check
-        run: cargo check --target ${{ matrix.target }} -p rusty_zlib -p libz-rs-sys
+        run: cargo check --target ${{ matrix.target }} -p rusty_zlib -p libz-rs-sys -p zlib-rs
+
+      # house: the reduced-feature builds consumers actually use must also hold the MSRV.
+      - name: Cargo check (no default features)
+        run: |
+          cargo check --target ${{ matrix.target }} -p rusty_zlib --no-default-features
+          cargo check --target ${{ matrix.target }} -p rusty_zlib --no-default-features --features rust-allocator
+
+  # house: a `default-features = false` build must not silently fall back to scalar code.
+  # x86-64 CPU detection works without `std` since 0.1.2; this fails if that regresses.
+  simd-reach:
+    name: SIMD path reached (${{ matrix.features }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        features:
+          - '--no-default-features --features rust-allocator'
+          - '--no-default-features'
+          - ''
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11
+        with:
+          persist-credentials: false
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@be73d7920c329f220ce78e0234b8f96b7ae60248
+        with:
+          toolchain: stable
+      - name: CPU
+        run: grep -m1 -o -w 'avx2' /proc/cpuinfo || echo "runner has no AVX2"
+      - name: Assert AVX2 is reached
+        run: |
+          if grep -q -w avx2 /proc/cpuinfo; then export RUSTY_ZLIB_EXPECT_SIMD=avx2; fi
+          cargo test -p rusty_zlib ${{ matrix.features }} --test simd_path -- --nocapture
 
   fuzz:
     name: Smoke-test fuzzing targets
