@@ -95,10 +95,7 @@ impl StandardHashCalc {
         // .take(count) generates worse assembly
         let slice = &slice[..Ord::min(slice.len(), count + 3)];
 
-        // `prev` holds exactly `w_size` entries, so `len - 1` is `w_mask`.
-        let head = state.head.as_mut_slice();
-        let prev = state.prev.as_mut_slice();
-        let w_mask = prev.len().wrapping_sub(1);
+        let w_mask = state.w_mask();
         for (i, w) in slice.windows(4).enumerate() {
             let idx = string as u16 + i as u16;
 
@@ -106,14 +103,10 @@ impl StandardHashCalc {
 
             let hm = Self::update_hash(0, val) as usize;
 
-            let h = head[hm];
-            if h != idx {
-                // `w_mask < 2^15`, so masking the full-width position gives the same index as
-                // masking the u16 `idx`, and keeps `& (len - 1) < len` visible to LLVM.
-                if let Some(p) = prev.get_mut((string + i) & w_mask) {
-                    *p = h;
-                }
-                head[hm] = idx;
+            let head = state.head.as_slice()[hm];
+            if head != idx {
+                state.prev.as_mut_slice()[idx as usize & w_mask] = head;
+                state.head.as_mut_slice()[hm] = idx;
             }
         }
     }
