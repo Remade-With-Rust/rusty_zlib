@@ -1,0 +1,12 @@
+rusty_zlib — a Remade-With-Rust fork of zlib-rs
+
+Upstream: https://github.com/trifectatechfoundation/zlib-rs
+Forked from: tag v0.6.9 (commit a80e353), plus upstream commit dac3c0a
+             ("Only actually set window size after checking it with wbits=0").
+
+zlib-rs is Copyright (c) the Trifecta Tech Foundation and contributors, and is
+distributed under the zlib license; see LICENSE. That license is retained
+unchanged and applies to this fork. zlib-rs is itself derived from zlib
+(Jean-loup Gailly and Mark Adler) and zlib-ng.
+
+Every change this fork makes on top of upstream is listed in HOUSE.md.
