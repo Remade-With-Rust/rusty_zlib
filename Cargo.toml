@@ -36,4 +36,4 @@ arbitrary = { version = "1.0" }
 quickcheck = { version = "1.0.3", default-features = false, features = [] }
 
 libz-rs-sys = { version = "0.6.9", path = "./libz-rs-sys", default-features = false }
-zlib-rs = { package = "rusty_zlib", version = "0.1.0", path = "./zlib-rs", default-features = false }
+zlib-rs = { package = "rusty_zlib", version = "0.1.1", path = "./zlib-rs", default-features = false }

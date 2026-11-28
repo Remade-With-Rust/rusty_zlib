@@ -28,6 +28,39 @@ name first.
 | 4 | `compare256_quick_slice`: inline 8-byte prefix check on non-aarch64 | L1 −4.13% instructions, byte-identical; clock not yet confirmed |
 | 5 | Renamed to `rusty_zlib` 0.1.0; `libz-rs-sys` unpublished; README header; upstream's `bench.yml` dropped (it uses their infra and secrets); `portfolio-check.yml` added | publish under our name (G1); shared CI (G8) |
 
+### 0.1.1: campaign 1 (2026-11-28)
+
+Every brick is its own commit, and each commit message carries its gate, its callgrind census and
+its refutations. Output is byte-identical to 0.1.0 at L0-9, on decompress, and on the 4 KiB
+small-input workloads. That was checked across x86 AVX2, x86 scalar (qemu Nehalem), aarch64 NEON
+(qemu) and wasm simd128. Miri is clean on the inflate and deflate unit tests.
+
+| Area | Bricks | Notes |
+|---|---|---|
+| per-call init | head zeroed once rather than twice; SymBuf never zeroed (`MaybeUninit`); `fill_window` early exit | small-input wins |
+| deflate_quick (L1) | fixed-size window views, a steady-state inner loop, head/prev slices in locals, the prev mask proven | c1 −21.5% Ir |
+| deflate_medium + hash | prev index proven in insert_string (Standard and Roll), range-proven tally, look-ahead bound | |
+| longest_match / deflate_slow | byte-mask reject, early-exit const generic, a fused chain step, SLOW walk kept out of line, end-probe table | c9 −9.1% Ir |
+| trees / bit writer | `Heap<N>` with packed keys, pqdownheap re-slice, no TreeDesc swaps, branchless `encode_dist`, bit-reverse table, `extend_u64_le` | |
+| inflate | exact-length root slices, unchecked literal push, cheaper loop guard, `bits_used` as usize, inflate_table loop and histogram, CodeLens on locals | d6 −19.7% Ir |
+| reverted | `get_unchecked` root lookups: −4.8% Ir but **0.879x by the clock** (bisected) | |
+
+**Clock against 0.1.0** (pinned ABBA, N=16 pairs, same bench source in both arms, work parity
+by out_len+FNV):
+
+| workload | ratio | wins | z | verdict |
+|---|---|---|---|---|
+| c1, L1 whole file | **1.189x** | 16/16 | 4.00 | faster |
+| k1, L1 on 512 x 4 KiB | **1.390x** | 16/16 | 4.00 | faster |
+| d6, decompress | **1.037x** | 16/16 | 4.00 | faster |
+| kd, decompress 512 x 4 KiB | **1.024x** | 12/16 | 2.00 | faster |
+| c6, L6 whole file | 0.975 | 5/16 | −1.50 | flat, despite −9.5% Ir |
+| c9, L9 whole file | 0.997 | 6/16 | −1.00 | flat, despite −10.5% Ir |
+
+L6 and L9 executed about 10% fewer instructions and did not get faster. The chain walk there is
+bound by memory latency, not by instruction count. That is the next campaign's question; this
+release makes no time claim for those levels.
+
 ## Gates (portfolio.md §2), Library kind
 
 | Gate | Status | Note |
