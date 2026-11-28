@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use crate::deflate::{State, HASH_SIZE, STD_MIN_MATCH};
+use crate::weak_slice::{WeakArrayMut, WeakSliceMut};
 
 #[derive(Debug, Clone, Copy)]
 pub enum HashCalcVariant {
@@ -46,16 +47,33 @@ impl StandardHashCalc {
 
     #[inline]
     pub fn quick_insert_value(state: &mut State, string: usize, val: u32) -> u16 {
+        Self::quick_insert_value_in(&mut state.head, &mut state.prev, string, val)
+    }
+
+    /// [`Self::quick_insert_value`] on the two tables only, so a caller can keep a borrow of
+    /// the window (or any other field of `State`) alive across the insert.
+    #[inline(always)]
+    pub(crate) fn quick_insert_value_in(
+        head: &mut WeakArrayMut<u16, HASH_SIZE>,
+        prev: &mut WeakSliceMut<u16>,
+        string: usize,
+        val: u32,
+    ) -> u16 {
         let hm = Self::update_hash(0, val) as usize;
 
-        let head = state.head.as_slice()[hm];
-        if head != string as u16 {
-            let w_mask = state.w_mask();
-            state.prev.as_mut_slice()[string & w_mask] = head;
-            state.head.as_mut_slice()[hm] = string as u16;
+        let h = head.as_slice()[hm];
+        if h != string as u16 {
+            // `prev` holds exactly `w_size` entries, so `len - 1` is `w_mask`. Masking with
+            // the slice's own length lets LLVM drop the bounds check down to `len != 0`.
+            let prev = prev.as_mut_slice();
+            let w_mask = prev.len().wrapping_sub(1);
+            if let Some(p) = prev.get_mut(string & w_mask) {
+                *p = h;
+            }
+            head.as_mut_slice()[hm] = string as u16;
         }
 
-        head
+        h
     }
 
     pub fn insert_string(state: &mut State, string: usize, count: usize) {
