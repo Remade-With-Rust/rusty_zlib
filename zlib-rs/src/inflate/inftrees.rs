@@ -124,7 +124,6 @@ pub(crate) fn inflate_table(
     }
 
     let mut huff = 0; // starting code
-    let mut reversed_huff = 0u32; // starting code, reversed
     let mut sym = 0;
     let mut len = min;
     let mut next = 0usize; // index into `table`
@@ -170,9 +169,13 @@ pub(crate) fn inflate_table(
             }
         }
 
-        // backwards increment the len-bit code huff
-        reversed_huff = reversed_huff.wrapping_add(0x80000000u32 >> (len - 1));
-        huff = reversed_huff.reverse_bits() as usize;
+        // backwards increment the len-bit code huff (zlib's loop: clear the run of set bits
+        // from the top of the len-bit field down, then set the first clear one)
+        let mut inc = 1usize << (len - 1);
+        while huff & inc != 0 {
+            inc >>= 1;
+        }
+        huff = if inc != 0 { (huff & (inc - 1)) + inc } else { 0 };
 
         // go to next symbol, update count, len
         sym += 1;
