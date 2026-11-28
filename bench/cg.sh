@@ -22,15 +22,29 @@ rm -f "$B"   # a failed build must not leave the previous binary to be measured
 [ -x "$B" ] || { echo "BUILD FAILED"; exit 1; }
 [ -f /tmp/cg/silesia6.zlib ] || $B mk 6 $CORPUS /tmp/cg/silesia6.zlib
 [ -f /tmp/cg/silesia1.zlib ] || $B mk 1 $CORPUS /tmp/cg/silesia1.zlib
+run() {  # run <outfile> <args...> -> prints Ir
+  valgrind --tool=callgrind --callgrind-out-file=$1 $B $(shift; echo "$@") 2>&1
+}
+irof() { echo "$1" | grep -o "refs: *[0-9,]*" | tr -d ', ' | cut -d: -f2; }
 for w in $WL; do
   case $w in
     c*) args="c ${w#c} 1 $CORPUS" ;;
-    k*) args="k ${w#k} 1 $CORPUS" ;;   # k6 = 512 x 4 KiB compress calls at L6
-    s*) args="kd 1 $CORPUS" ;;         # s  = 512 x 4 KiB decompress calls
+    k*) args="k ${w#k} @ $CORPUS" ;;   # k6 = 512 x 4 KiB compress calls at L6
+    s*) args="kd @ $CORPUS" ;;         # s  = 512 x 4 KiB decompress calls
     d*) args="d 1 /tmp/cg/silesia${w#d}.zlib" ;;
   esac
-  out=$(valgrind --tool=callgrind --callgrind-out-file=/tmp/cg/${TAG}_$w.out $B $args 2>&1)
-  ir=$(echo "$out" | grep -o "refs: *[0-9,]*" | tr -d ', ' | cut -d: -f2)
+  case $w in
+    k*|s*)
+      # These modes prepare (compress the chunks) before the timed loop, so the census is
+      # the exact difference of a 2-iteration and a 1-iteration run: one timed pass only.
+      o1=$(run /tmp/cg/${TAG}_${w}_1.out $(echo $args | sed 's/@/1/'))
+      o2=$(run /tmp/cg/${TAG}_$w.out $(echo $args | sed 's/@/2/'))
+      ir=$(( $(irof "$o2") - $(irof "$o1") ))
+      out=$o2 ;;
+    *)
+      out=$(run /tmp/cg/${TAG}_$w.out $args)
+      ir=$(irof "$out") ;;
+  esac
   par=$(echo "$out" | grep -o "out_len=[0-9]* fnv=[0-9a-f]*")
   echo "$TAG $w Ir=$ir $par"
 done
