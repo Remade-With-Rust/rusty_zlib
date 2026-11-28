@@ -1934,6 +1934,14 @@ unsafe fn inflate_fast_help_impl<const FEATURES: usize>(state: &mut State, _star
     let lmask = (1u64 << state.len_table.bits) - 1;
     let dmask = (1u64 << state.dist_table.bits) - 1;
 
+    // Root-level views of exactly `1 << bits` entries. A root lookup indexes with `hold & mask`,
+    // which is `<= mask`, so against a slice of length `mask + 1` the bounds check is provably
+    // dead and LLVM drops it. Second-level lookups (`here.val + bits`) go past the root and keep
+    // using the full tables. The slicing itself is checked once per call: `inflate_table`
+    // always builds at least `1 << bits` root entries, and LENFIX/DISTFIX have 512/32.
+    let lroot = &lcode[..=lmask as usize];
+    let droot = &dcode[..=dmask as usize];
+
     // TODO verify if this is relevant for us
     let extra_safe = false;
 
@@ -1980,21 +1988,21 @@ unsafe fn inflate_fast_help_impl<const FEATURES: usize>(state: &mut State, _star
             // in most cases, the read can be interleaved with the logic
             // based on benchmarks this matters in practice. wild.
             if bits as usize >= state.len_table.bits {
-                lcode[(hold & lmask) as usize]
+                lroot[(hold & lmask) as usize]
             } else {
-                lcode[(bit_reader.hold() & lmask) as usize]
+                lroot[(bit_reader.hold() & lmask) as usize]
             }
         };
 
         if here.op == 0 {
             writer.push(here.val as u8);
             bit_reader.drop_bits(here.bits);
-            here = lcode[(bit_reader.hold() & lmask) as usize];
+            here = lroot[(bit_reader.hold() & lmask) as usize];
 
             if here.op == 0 {
                 writer.push(here.val as u8);
                 bit_reader.drop_bits(here.bits);
-                here = lcode[(bit_reader.hold() & lmask) as usize];
+                here = lroot[(bit_reader.hold() & lmask) as usize];
             }
         }
 
@@ -2009,7 +2017,7 @@ unsafe fn inflate_fast_help_impl<const FEATURES: usize>(state: &mut State, _star
                 let mut len = here.val + bit_reader.bits(op as usize) as u16;
                 bit_reader.drop_bits(op);
 
-                here = dcode[(bit_reader.hold() & dmask) as usize];
+                here = droot[(bit_reader.hold() & dmask) as usize];
 
                 // we have two fast-path loads: 10+10 + 15+5 = 40,
                 // but we may need to refill here in the worst case
