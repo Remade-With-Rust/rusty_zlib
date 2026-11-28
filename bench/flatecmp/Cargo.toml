@@ -1,0 +1,18 @@
+[package]
+name = "flatecmp"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+flate2 = { version = "1.1", default-features = false }
+
+[features]
+miniz = ["flate2/rust_backend"]
+zrs = ["flate2/zlib-rs"]
+
+[patch.crates-io]
+zlib-rs = { git = "https://github.com/Remade-With-Rust/rusty_zlib", tag = "v0.1.2" }
+
+[profile.release]
+debug = true
