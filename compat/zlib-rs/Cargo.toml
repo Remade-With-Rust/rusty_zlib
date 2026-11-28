@@ -24,4 +24,4 @@ miniz-compat = ["rusty_zlib/miniz-compat"]
 fdeflate-compat = ["rusty_zlib/fdeflate-compat"]
 
 [dependencies]
-rusty_zlib = { version = "0.1.3", path = "../../zlib-rs", default-features = false }
+rusty_zlib = { version = "0.1.4", path = "../../zlib-rs", default-features = false }

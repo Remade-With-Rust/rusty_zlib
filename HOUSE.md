@@ -108,26 +108,26 @@ spread.
 
 Codec code is unchanged; output is identical to 0.1.2.
 
-### Unreleased: `miniz-compat` (branch `compat-miniz`)
+### 0.1.4: dense levels, miniz and fdeflate compat, incompressible-input fix (2026-11-28)
 
 | # | Change | Why |
 |---|---|---|
-| 15 | `compat::miniz` behind the `miniz-compat` feature (off by default; implies `rust-allocator`): miniz_oxide 0.8.9's compressor vendored verbatim, `#![forbid(unsafe_code)]`, Adler-32 from `crate::adler32` | rusty_exr, rusty_png and the MKV muxer have output pinned to `miniz_oxide::deflate::compress_to_vec_zlib` and its streaming API. Porting is a path-prefix swap: `miniz_oxide::` becomes `rusty_zlib::compat::miniz::` |
-| 16 | `bench/miniz-diff`: byte-for-byte against miniz_oxide 0.8.9 | 22,344 cases identical: one-shot raw and zlib at L0-10 on silesia slices and the whole tar, png.raw, random and repetitive data; streaming with random input/output chunking and None/Partial/Sync/Full/Finish flushes, all strategies; `core::compress_to_output` and `core::compress` |
-| 17 | fuzz target `miniz_compat` (differential vs miniz_oxide 0.8.9) | 76,684 runs in 10 min, no finding |
+| 15 | Opt-in dense level table: `LevelTable::Dense`, `Deflate::set_level_table`, `set_default_level_table`, feature `dense-levels` (forwarded by the shim). L1 `quick_dyn` (dynamic Huffman blocks); L2 greedy and L3-L8 lazy, both with a 32 KiB 3-byte match table; L9 unchanged | Smaller than or equal to miniz_oxide on whole-file and PNG data at every level, and faster than miniz at every level measured. Full tables: [docs/house/dense-levels.md](docs/house/dense-levels.md). Default output is unchanged. |
+| 16 | fuzz `dense_roundtrip`: dense output decoded by zlib-ng across levels, strategies, windows, memLevels, flushes and output steps | 1,441,739 runs, clean |
+| 17 | **Reverted** `85ab094` (StandardHashCalc::insert_string prev index via `get_mut`) | Found by remade_ffmpeg_rs: deflate on already-compressed input ran 0.949x (L4) and 0.960x (L6) against 0.1.0. Bisected to this brick. It was -2.3% Ir on text and was never clocked on input with few matches. After the revert, against 0.1.0: incompressible L4 1.019, L6 1.018, PNG L6 1.051 (11/14). |
+| 18 | `compat::miniz` behind the `miniz-compat` feature (off by default; implies `rust-allocator`): miniz_oxide 0.8.9's compressor vendored verbatim, `#![forbid(unsafe_code)]`, Adler-32 from `crate::adler32` | rusty_exr, rusty_png and the MKV muxer have output pinned to `miniz_oxide::deflate::compress_to_vec_zlib` and its streaming API. Porting is a path-prefix swap: `miniz_oxide::` becomes `rusty_zlib::compat::miniz::` |
+| 19 | `bench/miniz-diff`: byte-for-byte against miniz_oxide 0.8.9 | 22,344 cases identical: one-shot raw and zlib at L0-10 on silesia slices and the whole tar, png.raw, random and repetitive data; streaming with random input/output chunking and None/Partial/Sync/Full/Finish flushes, all strategies; `core::compress_to_output` and `core::compress` |
+| 20 | fuzz target `miniz_compat` (differential vs miniz_oxide 0.8.9) | 76,684 runs in 10 min, no finding |
+| 21 | `compat::fdeflate` behind feature `fdeflate-compat` (off by default, implies `std`): fdeflate 0.3.7's compressor vendored verbatim (MIT, see NOTICE), with `compress_to_vec`, `Compressor<W: Write>` and `StoredOnlyCompressor<W: Write + Seek>` | rusty_png's `Compression::Fast` encodes with fdeflate, whose output is its own (one block, a fixed PNG-trained Huffman table, zero runs only). Dropping fdeflate must not change PNG bytes. |
+| 22 | `bench/fdeflate-diff` and fuzz target `fdeflate_compat`: byte-for-byte against the real fdeflate 0.3.7 | one-shot, streamed in random chunk sizes (empty and 1-byte writes included), and stored-only |
+| 23 | `compress_vec` docs: bytes can depend on output space per call; README recipe adds the `rusty_zlib` patch line for direct dependents | both found by rusty_pdf |
 
-The default build is unchanged: the module is compiled only with the feature. miniz_oxide 0.9.1
-differs from 0.8.9 (zlib header at L0, RLE window bits, `MZFlush::Partial`), so the pin is 0.8.9.
-
-### Unreleased: fdeflate compat mode
-
-| # | Change | Why |
-|---|---|---|
-| 18 | `compat::fdeflate` behind feature `fdeflate-compat` (off by default, implies `std`): fdeflate 0.3.7's compressor vendored verbatim (MIT, see NOTICE), with `compress_to_vec`, `Compressor<W: Write>` and `StoredOnlyCompressor<W: Write + Seek>` | rusty_png's `Compression::Fast` encodes with fdeflate, whose output is its own (one block, a fixed PNG-trained Huffman table, zero runs only). Dropping fdeflate must not change PNG bytes. |
-| 19 | `bench/fdeflate-diff` and fuzz target `fdeflate_compat`: byte-for-byte against the real fdeflate 0.3.7 | one-shot, streamed in random chunk sizes (empty and 1-byte writes included), and stored-only |
-
-The only change to the vendored algorithm is the checksum: rusty_zlib's own `adler32` (a running
-`u32` seeded with 1) replaces `simd_adler32::Adler32`. Same value, so the same bytes.
+With default features and the default table, compressed output is byte-identical to 0.1.3 and to
+zlib-rs 0.6.9 (`bench/upstream-diff`, 6,336 cases). Each compressor's single allocation grows by
+32 KiB (380,032 to 412,864 B) to hold the dense levels' 3-byte table. The pages are never touched
+unless the dense table is in use. miniz_oxide 0.9.1 differs from 0.8.9 (zlib header at L0,
+`MZFlush::Partial`), so the miniz compat mode is pinned to 0.8.9. fdeflate's streaming output
+depends on how input is split across `write_data` calls, in fdeflate itself and here.
 
 ## Gates (portfolio.md §2), Library kind
 
@@ -137,7 +137,7 @@ The only change to the vendored algorithm is the checksum: rusty_zlib's own `adl
 | G2 no C | pass for the shipped crate | `test-libz-rs-sys` depends on `libz-sys` (zlib-ng, C) **as the conformance oracle only**. It is a test crate and is never published. |
 | G3 targets | pass | host; `wasm32-unknown-unknown`; `riscv32imc-unknown-none-elf` with `--no-default-features` |
 | G10 licence | pass | the Zlib licence is kept as upstream ships it, plus NOTICE |
-| Tests | pass | `rusty_zlib` 95/95 (with `c-allocator`); `test-libz-rs-sys` 280/280 against the C oracle |
+| Tests | pass | `rusty_zlib` 115/115 (all features); `test-libz-rs-sys` 280/280 against the C oracle |
 
 ## Optimisation rules
 

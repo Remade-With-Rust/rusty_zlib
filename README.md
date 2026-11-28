@@ -26,10 +26,10 @@ rusty_zlib. One line in your workspace root switches flate2 over:
 
 ```toml
 [patch.crates-io]
-zlib-rs = { git = "https://github.com/Remade-With-Rust/rusty_zlib", tag = "v0.1.3" }
+zlib-rs = { git = "https://github.com/Remade-With-Rust/rusty_zlib", tag = "v0.1.4" }
 # Only if you also depend on rusty_zlib directly: patch it to the same tag, or Cargo
 # links two copies (the shim uses rusty_zlib by path inside the git repository).
-rusty_zlib = { git = "https://github.com/Remade-With-Rust/rusty_zlib", tag = "v0.1.3" }
+rusty_zlib = { git = "https://github.com/Remade-With-Rust/rusty_zlib", tag = "v0.1.4" }
 ```
 
 Check it took with `cargo tree -e normal,features -i rusty_zlib`. Cargo ignores a patch that

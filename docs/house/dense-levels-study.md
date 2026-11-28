@@ -1,5 +1,9 @@
 # Smaller-output levels: study (2026-11-28)
 
+> Superseded by [dense-levels.md](dense-levels.md), which describes what shipped in 0.1.4. One
+> change from this study: L2-L8 use a 3-byte side table instead of the rolling hash, because the
+> rolling hash made PNG data 1-2% larger.
+
 Requested by Tim, via Freehold. Goal: an opt-in mode whose output matches or beats miniz_oxide's
 size at every level, while staying faster. The zlib-ng-identical default stays as it is.
 

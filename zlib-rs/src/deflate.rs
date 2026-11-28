@@ -4494,6 +4494,10 @@ mod test {
     }
 
     #[test]
+    #[cfg_attr(
+        feature = "dense-levels",
+        ignore = "pins zlib-ng's level-1 bytes; `dense-levels` makes the dense table the default"
+    )]
     fn hash_calc_difference() {
         let input = [
             0, 0, 0, 0, 0, 43, 0, 0, 0, 0, 0, 0, 43, 0, 0, 0, 0, 0, 0, 0, 0, 48, 0, 0, 0, 0, 0, 0,
