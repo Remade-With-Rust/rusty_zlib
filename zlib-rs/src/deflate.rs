@@ -1978,7 +1978,7 @@ fn build_tree<const N: usize>(state: &mut State, desc: &mut TreeDesc<N>) {
     let stree = desc.stat_desc.static_tree;
     let elements = desc.stat_desc.elems;
 
-    let mut heap = Heap::new();
+    let mut heap = Heap::<N>::new();
     let mut max_code = heap.initialize(&mut tree[..elements]);
 
     // The pkzip format requires that at least one distance code exists,
@@ -2031,7 +2031,7 @@ fn build_tree<const N: usize>(state: &mut State, desc: &mut TreeDesc<N>) {
 
 fn gen_bitlen<const N: usize>(
     state: &mut State,
-    heap: &mut Heap,
+    heap: &mut Heap<N>,
     desc: &mut TreeDesc<N>,
 ) -> [u16; MAX_BITS + 1] {
     let tree = &mut desc.dyn_tree;
@@ -2050,7 +2050,7 @@ fn gen_bitlen<const N: usize>(
     // number of elements with bit length too large
     let mut overflow: i32 = 0;
 
-    for &n in &heap.heap[heap.heap_max + 1..HEAP_SIZE] {
+    for &n in &heap.heap[heap.heap_max + 1..N] {
         let n = n as usize;
         let mut bits = tree[usize::from(tree[n].dad())].len() + 1;
 
@@ -2105,10 +2105,10 @@ fn gen_bitlen<const N: usize>(
     }
 
     // Now recompute all bit lengths, scanning in increasing frequency.
-    // h is still equal to HEAP_SIZE. (It is simpler to reconstruct all
+    // h is still equal to N (the heap size). (It is simpler to reconstruct all
     // lengths instead of fixing only the wrong ones. This idea is taken
     // from 'ar' written by Haruhiko Okumura.)
-    let mut h = HEAP_SIZE;
+    let mut h = N;
     for bits in (1..=max_length).rev() {
         let mut n = bl_count[bits as usize];
         while n != 0 {
@@ -3024,10 +3024,14 @@ const fn compress_bound_help(source_len: usize, wrap_len: usize) -> usize {
 ///  heap used to build the Huffman trees
 ///
 /// The sons of heap[n] are heap[2*n] and heap[2*n+1]. heap[0] is not used.
-/// The same heap array is used to build all trees.
+///
+/// House delta (rusty_zlib): the heap is sized to the tree it builds (`N = 2 * elems + 1`)
+/// instead of always `2 * L_CODES + 1`. Upstream zero-filled 2,865 bytes three times per
+/// block; the distance and bit-length heaps need 61 and 39 entries. Only the relative
+/// positions inside `heap[heap_max..N]` matter, so the tree is identical.
 #[derive(Clone)]
-struct Heap {
-    heap: [u32; 2 * L_CODES + 1],
+struct Heap<const N: usize> {
+    heap: [u32; N],
 
     /// number of elements in the heap
     heap_len: usize,
@@ -3035,17 +3039,17 @@ struct Heap {
     /// element of the largest frequency
     heap_max: usize,
 
-    depth: [u8; 2 * L_CODES + 1],
+    depth: [u8; N],
 }
 
-impl Heap {
+impl<const N: usize> Heap<N> {
     // an empty heap
     fn new() -> Self {
         Self {
-            heap: [0; 2 * L_CODES + 1],
+            heap: [0; N],
             heap_len: 0,
             heap_max: 0,
-            depth: [0; 2 * L_CODES + 1],
+            depth: [0; N],
         }
     }
 
@@ -3055,7 +3059,7 @@ impl Heap {
         let mut max_code = -1;
 
         self.heap_len = 0;
-        self.heap_max = HEAP_SIZE;
+        self.heap_max = N;
 
         for (n, node) in tree.iter_mut().enumerate() {
             if node.freq() > 0 {
@@ -3135,7 +3139,7 @@ impl Heap {
     fn construct_huffman_tree(&mut self, tree: &mut [Value], mut node: usize) {
         loop {
             let n = self.pqremove(tree) as usize; /* n = node of least frequency */
-            let m = self.heap[Heap::SMALLEST] as usize; /* m = node of next least frequency */
+            let m = self.heap[Self::SMALLEST] as usize; /* m = node of next least frequency */
 
             self.heap_max -= 1;
             self.heap[self.heap_max] = n as u32; /* keep the nodes sorted by frequency */
@@ -3150,10 +3154,10 @@ impl Heap {
             *tree[m].dad_mut() = node as u16;
 
             /* and insert the new node in the heap */
-            self.heap[Heap::SMALLEST] = node as u32;
+            self.heap[Self::SMALLEST] = node as u32;
             node += 1;
 
-            self.pqdownheap(tree, Heap::SMALLEST);
+            self.pqdownheap(tree, Self::SMALLEST);
 
             if self.heap_len < 2 {
                 break;
@@ -3161,7 +3165,7 @@ impl Heap {
         }
 
         self.heap_max -= 1;
-        self.heap[self.heap_max] = self.heap[Heap::SMALLEST];
+        self.heap[self.heap_max] = self.heap[Self::SMALLEST];
     }
 }
 
