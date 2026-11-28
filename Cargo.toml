@@ -3,6 +3,7 @@ members = [
     "zlib-rs",
     "libz-rs-sys",
     "test-libz-rs-sys",
+    "compat/zlib-rs",
 ]
 exclude = [
     "libz-rs-sys-cdylib",
@@ -36,4 +37,4 @@ arbitrary = { version = "1.0" }
 quickcheck = { version = "1.0.3", default-features = false, features = [] }
 
 libz-rs-sys = { version = "0.6.9", path = "./libz-rs-sys", default-features = false }
-zlib-rs = { package = "rusty_zlib", version = "0.1.1", path = "./zlib-rs", default-features = false }
+zlib-rs = { package = "rusty_zlib", version = "0.1.2", path = "./zlib-rs", default-features = false }

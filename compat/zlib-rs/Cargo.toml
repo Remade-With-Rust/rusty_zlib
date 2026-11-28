@@ -1,0 +1,24 @@
+# House compat shim (rusty_zlib). NOT PUBLISHED.
+#
+# A package named `zlib-rs` at upstream's version, so that a crate depending on `zlib-rs ^0.6`
+# (flate2's `zlib-rs` backend, for example) can be redirected to rusty_zlib with one
+# `[patch.crates-io]` line. Cargo's patch matches on package name AND the dependent's version
+# requirement, so patching to `rusty_zlib 0.1.x` directly is silently ignored. See README.md.
+[package]
+name = "zlib-rs"
+version = "0.6.9" # must satisfy `^0.6`; this is upstream's line, never ours to publish
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Compat shim: re-exports rusty_zlib under the zlib-rs name for [patch.crates-io]"
+publish = false
+
+[features]
+default = ["std", "rust-allocator"]
+std = ["rusty_zlib/std"]
+rust-allocator = ["rusty_zlib/rust-allocator"]
+c-allocator = ["rusty_zlib/c-allocator"]
+
+[dependencies]
+rusty_zlib = { version = "0.1.2", path = "../../zlib-rs", default-features = false }
