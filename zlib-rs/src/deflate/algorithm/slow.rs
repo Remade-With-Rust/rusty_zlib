@@ -16,7 +16,7 @@ pub fn deflate_slow(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSta
     let mut match_len;
 
     let use_longest_match_slow = stream.state.max_chain_length > 1024;
-    let valid_distance_range = 1..=stream.state.max_dist() as isize;
+    let max_dist = stream.state.max_dist();
 
     let mut match_available = stream.state.match_available;
 
@@ -54,7 +54,8 @@ pub fn deflate_slow(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSta
         match_len = STD_MIN_MATCH - 1;
         dist = state.strstart as isize - hash_head as isize;
 
-        if valid_distance_range.contains(&dist)
+        // `1 <= dist <= max_dist` as one unsigned compare: dist <= 0 wraps to a huge value.
+        if (dist as usize).wrapping_sub(1) < max_dist
             && state.prev_length < state.max_lazy_match
             && hash_head != 0
         {
