@@ -13,6 +13,7 @@
 extern crate alloc;
 
 pub mod adler32;
+pub mod compat;
 pub mod crc32;
 
 cfg_select! {

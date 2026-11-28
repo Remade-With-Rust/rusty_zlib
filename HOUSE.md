@@ -108,6 +108,16 @@ spread.
 
 Codec code is unchanged; output is identical to 0.1.2.
 
+### Unreleased: fdeflate compat mode
+
+| # | Change | Why |
+|---|---|---|
+| 15 | `compat::fdeflate` behind feature `fdeflate-compat` (off by default, implies `std`): fdeflate 0.3.7's compressor vendored verbatim (MIT, see NOTICE), with `compress_to_vec`, `Compressor<W: Write>` and `StoredOnlyCompressor<W: Write + Seek>` | rusty_png's `Compression::Fast` encodes with fdeflate, whose output is its own (one block, a fixed PNG-trained Huffman table, zero runs only). Dropping fdeflate must not change PNG bytes. |
+| 16 | `bench/fdeflate-diff` and fuzz target `fdeflate_compat`: byte-for-byte against the real fdeflate 0.3.7 | one-shot, streamed in random chunk sizes (empty and 1-byte writes included), and stored-only |
+
+The only change to the vendored algorithm is the checksum: rusty_zlib's own `adler32` (a running
+`u32` seeded with 1) replaces `simd_adler32::Adler32`. Same value, so the same bytes.
+
 ## Gates (portfolio.md §2), Library kind
 
 | Gate | Status | Note |

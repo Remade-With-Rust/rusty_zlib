@@ -10,3 +10,8 @@ unchanged and applies to this fork. zlib-rs is itself derived from zlib
 (Jean-loup Gailly and Mark Adler) and zlib-ng.
 
 Every change this fork makes on top of upstream is listed in HOUSE.md.
+
+zlib-rs/src/compat/fdeflate/ (cargo feature `fdeflate-compat`, off by default) contains
+code vendored from fdeflate 0.3.7 (https://github.com/image-rs/fdeflate), Copyright (c)
+The image-rs Developers, dual-licensed MIT OR Apache-2.0. rusty_zlib uses it under the MIT
+license; the MIT terms in zlib-rs/src/compat/fdeflate/LICENSE-MIT apply to those files.

@@ -1,0 +1,17 @@
+[package]
+name = "fdeflate-diff"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Differential test: rusty_zlib::compat::fdeflate against the real fdeflate 0.3.7, byte for byte.
+#   cargo run --release -- [png.raw] [silesia-small.tar]   # identity check
+#   cargo run --release -- --speed [png.raw]                 # rough timing
+[dependencies]
+rusty_zlib = { path = "../../zlib-rs", features = ["fdeflate-compat"] }
+fdeflate = "=0.3.7"
+
+[profile.release]
+debug = true
+
+[workspace] # standalone bench crate, not a workspace member
