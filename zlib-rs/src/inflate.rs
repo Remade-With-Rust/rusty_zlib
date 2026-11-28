@@ -1949,13 +1949,25 @@ unsafe fn inflate_fast_help_impl<const FEATURES: usize>(state: &mut State, _star
     let lmask = (1u64 << state.len_table.bits) - 1;
     let dmask = (1u64 << state.dist_table.bits) - 1;
 
-    // Root-level views of exactly `1 << bits` entries. A root lookup indexes with `hold & mask`,
-    // which is `<= mask`, so against a slice of length `mask + 1` the bounds check is provably
-    // dead and LLVM drops it. Second-level lookups (`here.val + bits`) go past the root and keep
-    // using the full tables. The slicing itself is checked once per call: `inflate_table`
-    // always builds at least `1 << bits` root entries, and LENFIX/DISTFIX have 512/32.
+    // Root-level views of exactly `1 << bits` entries. Second-level lookups (`here.val + bits`)
+    // go past the root and keep using the full tables. The slicing itself is checked once per
+    // call: `inflate_table` always builds at least `1 << bits` root entries, and LENFIX/DISTFIX
+    // have 512/32.
     let lroot = &lcode[..=lmask as usize];
     let droot = &dcode[..=dmask as usize];
+
+    // A root lookup indexes with `hold & mask`, which is `<= mask < root.len() == mask + 1`.
+    // LLVM does not derive that from the masked index (the check survived with plain
+    // indexing), so state it once here.
+    macro_rules! root {
+        ($root:expr, $mask:expr, $hold:expr) => {{
+            let index = ($hold & $mask) as usize;
+            debug_assert!(index < $root.len());
+            // SAFETY: `index = hold & mask <= mask`, and `$root` was sliced to `..=mask`
+            // above, so `index < $root.len()`.
+            unsafe { *$root.get_unchecked(index) }
+        }};
+    }
 
     // TODO verify if this is relevant for us
     let extra_safe = false;
@@ -2003,9 +2015,9 @@ unsafe fn inflate_fast_help_impl<const FEATURES: usize>(state: &mut State, _star
             // in most cases, the read can be interleaved with the logic
             // based on benchmarks this matters in practice. wild.
             if bits as usize >= state.len_table.bits {
-                lroot[(hold & lmask) as usize]
+                root!(lroot, lmask, hold)
             } else {
-                lroot[(bit_reader.hold() & lmask) as usize]
+                root!(lroot, lmask, bit_reader.hold())
             }
         };
 
@@ -2018,13 +2030,13 @@ unsafe fn inflate_fast_help_impl<const FEATURES: usize>(state: &mut State, _star
             // SAFETY: first byte of this iteration; see the output budget above.
             unsafe { writer.push_unchecked(here.val as u8) };
             bit_reader.drop_bits(here.bits);
-            here = lroot[(bit_reader.hold() & lmask) as usize];
+            here = root!(lroot, lmask, bit_reader.hold());
 
             if here.op == 0 {
                 // SAFETY: second byte of this iteration; see the output budget above.
                 unsafe { writer.push_unchecked(here.val as u8) };
                 bit_reader.drop_bits(here.bits);
-                here = lroot[(bit_reader.hold() & lmask) as usize];
+                here = root!(lroot, lmask, bit_reader.hold());
             }
         }
 
@@ -2040,7 +2052,7 @@ unsafe fn inflate_fast_help_impl<const FEATURES: usize>(state: &mut State, _star
                 let mut len = here.val + bit_reader.bits(op as usize) as u16;
                 bit_reader.drop_bits(op);
 
-                here = droot[(bit_reader.hold() & dmask) as usize];
+                here = root!(droot, dmask, bit_reader.hold());
 
                 // we have two fast-path loads: 10+10 + 15+5 = 40,
                 // but we may need to refill here in the worst case
