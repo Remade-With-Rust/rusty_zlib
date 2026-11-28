@@ -223,6 +223,38 @@ impl Inflate {
         }
     }
 
+    /// Decompress `input`, appending the output to `output` (house delta, rusty_zlib).
+    ///
+    /// Writes into the vector's spare capacity, `output.capacity() - output.len()` bytes, and
+    /// extends its length by the number of bytes produced. It never reallocates; reserve
+    /// capacity first. The semantics match flate2's `Decompress::decompress_vec`. The
+    /// uninitialised-memory handling stays inside this crate, so callers that forbid `unsafe` get
+    /// it without zero-filling the buffer first.
+    #[cfg(any(feature = "rust-allocator", feature = "c-allocator"))]
+    pub fn decompress_vec(
+        &mut self,
+        input: &[u8],
+        output: &mut alloc::vec::Vec<u8>,
+        flush: InflateFlush,
+    ) -> Result<Status, InflateError> {
+        let len = output.len();
+        let before = self.total_out;
+        let result = self.decompress_uninit(input, output.spare_capacity_mut(), flush);
+        let written = (self.total_out - before) as usize;
+        // SAFETY: inflate initialised exactly the first `written` bytes of the spare capacity
+        // (`total_out` advanced by the bytes it wrote through `next_out`), and `written` is at
+        // most the spare capacity it was given. This holds on error too: those bytes were written.
+        unsafe { output.set_len(len + written) };
+        result
+    }
+
+    /// Turn checksum validation (Adler-32 for zlib, CRC-32 for gzip) on or off for this stream
+    /// (house delta, rusty_zlib). On by default. Turning it off matches libpng's and fdeflate's
+    /// `ignore_adler32`. Header and data errors are still reported.
+    pub fn set_validate_checksum(&mut self, validate: bool) {
+        let _ = crate::inflate::validate(self.stream(), validate);
+    }
+
     pub fn set_dictionary(&mut self, dictionary: &[u8]) -> Result<u32, InflateError> {
         match crate::inflate::set_dictionary(self.stream(), dictionary) {
             ReturnCode::Ok => Ok(self.inner.adler as u32),
@@ -417,6 +449,26 @@ impl Deflate {
         ret
     }
 
+    /// Compress `input`, appending the output to `output` (house delta, rusty_zlib).
+    ///
+    /// Writes into the vector's spare capacity and extends its length by the bytes produced. It
+    /// never reallocates. The semantics match flate2's `Compress::compress_vec`.
+    #[cfg(any(feature = "rust-allocator", feature = "c-allocator"))]
+    pub fn compress_vec(
+        &mut self,
+        input: &[u8],
+        output: &mut alloc::vec::Vec<u8>,
+        flush: DeflateFlush,
+    ) -> Result<Status, DeflateError> {
+        let len = output.len();
+        let before = self.total_out;
+        let result = self.compress_uninit(input, output.spare_capacity_mut(), flush);
+        let written = (self.total_out - before) as usize;
+        // SAFETY: deflate initialised exactly the first `written` bytes of the spare capacity.
+        unsafe { output.set_len(len + written) };
+        result
+    }
+
     /// Specifies the compression dictionary to use.
     ///
     /// Returns the Adler-32 checksum of the dictionary.
@@ -483,6 +535,98 @@ mod test {
 
         assert_send_sync::<Inflate>();
         assert_send_sync::<Deflate>();
+    }
+
+    #[test]
+    fn vec_append_round_trip_in_small_steps() {
+        // Data large enough for several blocks, fed through 7-byte capacity steps so every
+        // resume path is used; the Vec APIs must append and never touch existing bytes.
+        let data: Vec<u8> = (0..200_000u32)
+            .map(|i| (i * 7 % 251) as u8 ^ (i >> 9) as u8)
+            .collect();
+        let mut d = Deflate::new(6, true, 15);
+        let mut z = b"prefix".to_vec();
+        let mut consumed = 0;
+        loop {
+            z.reserve(7);
+            let before = d.total_in() as usize;
+            let st = d
+                .compress_vec(&data[consumed..], &mut z, DeflateFlush::Finish)
+                .unwrap();
+            consumed += d.total_in() as usize - before;
+            if st == Status::StreamEnd {
+                break;
+            }
+        }
+        assert_eq!(&z[..6], b"prefix");
+        assert_eq!(z.len() - 6, d.total_out() as usize);
+        // The same 7-byte stepping through the slice API must give the same bytes.
+        let mut d2 = Deflate::new(6, true, 15);
+        let mut via_slice = Vec::new();
+        let mut consumed = 0;
+        loop {
+            let mut step = [0u8; 7];
+            let (bi, bo) = (d2.total_in() as usize, d2.total_out() as usize);
+            let st = d2
+                .compress(&data[consumed..], &mut step, DeflateFlush::Finish)
+                .unwrap();
+            consumed += d2.total_in() as usize - bi;
+            via_slice.extend_from_slice(&step[..d2.total_out() as usize - bo]);
+            if st == Status::StreamEnd {
+                break;
+            }
+        }
+        assert!(z[6..] == via_slice[..], "same bytes as the slice API");
+
+        let mut inf = Inflate::new(true, 15);
+        let mut out = b"keep".to_vec();
+        let mut used = 6;
+        loop {
+            out.reserve(7);
+            let before = inf.total_in() as usize;
+            let st = inf
+                .decompress_vec(&z[used..], &mut out, InflateFlush::NoFlush)
+                .unwrap();
+            used += inf.total_in() as usize - before;
+            if st == Status::StreamEnd {
+                break;
+            }
+        }
+        assert_eq!(&out[..4], b"keep");
+        assert!(out[4..] == data[..]);
+    }
+
+    #[test]
+    fn vec_append_with_no_spare_capacity_writes_nothing() {
+        let z = compress(INPUT);
+        let mut inf = Inflate::new(true, 15);
+        let mut out = Vec::new();
+        out.shrink_to_fit();
+        let st = inf
+            .decompress_vec(&z, &mut out, InflateFlush::NoFlush)
+            .unwrap();
+        assert!(out.is_empty());
+        assert_ne!(st, Status::StreamEnd);
+    }
+
+    #[test]
+    fn checksum_validation_can_be_turned_off() {
+        let mut z = compress(INPUT);
+        let last = z.len() - 1;
+        z[last] ^= 0xff; // corrupt the Adler-32 trailer
+        let mut out = Vec::with_capacity(256);
+        assert!(Inflate::new(true, 15)
+            .decompress_vec(&z, &mut out, InflateFlush::Finish)
+            .is_err());
+        let mut inf = Inflate::new(true, 15);
+        inf.set_validate_checksum(false);
+        out.clear();
+        assert_eq!(
+            inf.decompress_vec(&z, &mut out, InflateFlush::Finish)
+                .unwrap(),
+            Status::StreamEnd
+        );
+        assert_eq!(out, INPUT);
     }
 
     const INPUT: &[u8] = b"scatter scatter scatter, gather gather gather, scatter gather";
