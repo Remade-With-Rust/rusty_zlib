@@ -59,18 +59,30 @@ impl StandardHashCalc {
         string: usize,
         val: u32,
     ) -> u16 {
+        Self::quick_insert_value_slices(head.as_mut_slice(), prev.as_mut_slice(), string, val)
+    }
+
+    /// [`Self::quick_insert_value`] on materialized table slices, so a loop can hold them
+    /// in registers instead of reloading the pointers from `State` after every store.
+    /// `head` must be the `HASH_SIZE`-entry head table and `prev` the `w_size`-entry chain.
+    #[inline(always)]
+    pub(crate) fn quick_insert_value_slices(
+        head: &mut [u16],
+        prev: &mut [u16],
+        string: usize,
+        val: u32,
+    ) -> u16 {
         let hm = Self::update_hash(0, val) as usize;
 
-        let h = head.as_slice()[hm];
+        let h = head[hm];
         if h != string as u16 {
             // `prev` holds exactly `w_size` entries, so `len - 1` is `w_mask`. Masking with
             // the slice's own length lets LLVM drop the bounds check down to `len != 0`.
-            let prev = prev.as_mut_slice();
             let w_mask = prev.len().wrapping_sub(1);
             if let Some(p) = prev.get_mut(string & w_mask) {
                 *p = h;
             }
-            head.as_mut_slice()[hm] = string as u16;
+            head[hm] = string as u16;
         }
 
         h

@@ -107,18 +107,19 @@ pub fn deflate_quick(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSt
                 .saturating_sub(State::BIT_BUF_SIZE.div_ceil(8) as usize);
             let mut strstart = state.strstart;
             let mut lookahead = state.lookahead;
+            // Held in locals for the whole loop: otherwise the u16 table stores force a
+            // reload of both table pointers (and `prev`'s length) from `State` per position.
+            let head = state.head.as_mut_slice();
+            let prev = state.prev.as_mut_slice();
 
             loop {
                 // `strstart + lookahead <= window_size` and `lookahead >= MIN_LOOKAHEAD`.
                 let cur: &[u8; MIN_LOOKAHEAD] = first_chunk(&window[strstart..]).unwrap();
                 let str_val = u32::from_le_bytes([cur[0], cur[1], cur[2], cur[3]]);
 
-                let hash_head = StandardHashCalc::quick_insert_value_in(
-                    &mut state.head,
-                    &mut state.prev,
-                    strstart,
-                    str_val,
-                ) as usize;
+                let hash_head =
+                    StandardHashCalc::quick_insert_value_slices(head, prev, strstart, str_val)
+                        as usize;
 
                 let mut matched = false;
                 if hash_head < strstart && strstart - hash_head <= max_dist {
