@@ -5,7 +5,7 @@ description = "Remade-With-Rust fork of zlib-rs: a memory-safe, pure-Rust zlib (
 keywords = ["zlib", "deflate", "inflate", "compression", "gzip"]
 categories = ["compression", "no-std"]
 authors = ["Mata Network <https://www.mata.network>", "Trifecta Tech Foundation and zlib-rs contributors"]
-version = "0.1.1"
+version = "0.1.2"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -19,7 +19,7 @@ unsafe_op_in_unsafe_fn = "deny"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
-default = ["std", "c-allocator"]
+default = ["std"] # house: Rust allocator by default; `c-allocator` is opt-in
 std = ["rust-allocator"]
 c-allocator = [] # expose a malloc-based C allocator
 rust-allocator = [] # expose a rust global alloctor

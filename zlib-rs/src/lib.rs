@@ -1,5 +1,13 @@
 #![doc = core::include_str!("../README.md")]
 #![cfg_attr(not(feature = "std"), no_std)]
+// House delta: the default build no longer compiles the C allocator, which leaves parts of the
+// shared allocator and C-API plumbing unused. Upstream's reduced-feature builds were never
+// warning-clean either. Dead-code lints are enforced in the full-feature build (both allocators:
+// tests, CI and libz-rs-sys).
+#![cfg_attr(
+    not(all(feature = "c-allocator", feature = "rust-allocator")),
+    allow(dead_code, unused_imports)
+)]
 
 #[cfg(any(feature = "rust-allocator", feature = "c-allocator"))]
 extern crate alloc;
@@ -32,6 +40,7 @@ mod cpu_features;
 mod stable;
 mod weak_slice;
 
+pub use cpu_features::simd_path;
 pub use stable::{Deflate, DeflateError, Inflate, InflateError, Status};
 
 pub use deflate::{DeflateConfig, Method, Strategy};
