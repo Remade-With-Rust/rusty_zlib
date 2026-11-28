@@ -1087,8 +1087,11 @@ impl<'a> BitWriter<'a> {
     #[inline(never)]
     fn send_bits_overflow(&mut self, val: u64, total_bits: u8) {
         debug_assert!(self.bits_valid < Self::BIT_BUF_SIZE);
-        self.bit_buffer |= val << self.bits_valid;
-        self.pending.extend_u64_le(self.bit_buffer);
+        // The merged word goes straight to the pending buffer; storing it into
+        // `self.bit_buffer` first was a dead store (overwritten two lines below) that LLVM
+        // had to keep because the pending write may alias `self`.
+        let merged = self.bit_buffer | val << self.bits_valid;
+        self.pending.extend_u64_le(merged);
         self.bit_buffer = val >> (Self::BIT_BUF_SIZE - self.bits_valid);
         self.bits_valid = total_bits - Self::BIT_BUF_SIZE;
     }
