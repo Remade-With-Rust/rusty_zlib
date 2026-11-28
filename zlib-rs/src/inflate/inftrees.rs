@@ -49,13 +49,21 @@ pub(crate) fn inflate_table(
     // number of codes of each length
     let mut count = [0u16; MAX_BITS + 1];
 
-    let (mut min, mut max) = (MAX_BITS, 0);
+    // Count every length, zeros included (`count[0]` is never read below), so the loop over
+    // up to 320 lengths has no data-dependent branch; then find the shortest and longest used
+    // length from the 15-entry histogram. Same min/max as tracking them per symbol.
     for &len in lens {
-        if len > 0 {
-            count[len as usize] += 1;
-            max = Ord::max(max, usize::from(len));
-            min = Ord::min(min, usize::from(len));
-        }
+        count[usize::from(len)] += 1;
+    }
+
+    let mut max = MAX_BITS;
+    while max > 0 && count[max] == 0 {
+        max -= 1;
+    }
+
+    let mut min = 1;
+    while min < max && count[min] == 0 {
+        min += 1;
     }
 
     if max == 0 {
