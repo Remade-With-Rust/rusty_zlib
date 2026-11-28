@@ -13,10 +13,8 @@
 extern crate alloc;
 
 pub mod adler32;
-pub mod crc32;
-
-#[cfg(feature = "miniz-compat")]
 pub mod compat;
+pub mod crc32;
 
 cfg_select! {
     feature = "__internal-api" => {

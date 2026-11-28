@@ -16,3 +16,8 @@ the DEFLATE compressor from miniz_oxide 0.8.9 (https://github.com/Frommi/miniz_o
 Copyright (c) Frommi, oyvindln and miniz_oxide contributors, itself a Rust port of miniz by
 Rich Geldreich. miniz_oxide is licensed "MIT OR Zlib OR Apache-2.0"; rusty_zlib uses it under
 the zlib license. It is kept verbatim so its output is byte-identical to miniz_oxide 0.8.9.
+
+zlib-rs/src/compat/fdeflate/ (cargo feature `fdeflate-compat`, off by default) contains
+code vendored from fdeflate 0.3.7 (https://github.com/image-rs/fdeflate), Copyright (c)
+The image-rs Developers, dual-licensed MIT OR Apache-2.0. rusty_zlib uses it under the MIT
+license; the MIT terms in zlib-rs/src/compat/fdeflate/LICENSE-MIT apply to those files.

@@ -29,11 +29,12 @@ libloading = "0.8.1"
 crc32fast = "1.3.2"
 rstest = "0.23.0"
 miniz_oxide = "=0.8.9" # oracle for the miniz_compat target
+fdeflate = "=0.3.7"
 
 [dependencies.zlib-rs]
 package = "rusty_zlib"
 path = "../zlib-rs"
-features =  ["__internal-fuzz", "c-allocator", "miniz-compat"] # targets hand zlib-ng the C allocator; miniz-compat for the miniz_compat target
+features =  ["__internal-fuzz", "c-allocator", "miniz-compat", "fdeflate-compat"] # targets hand zlib-ng the C allocator; the compat features for the compat targets
 
 [dependencies.libz-rs-sys]
 path = "../libz-rs-sys"
@@ -111,5 +112,11 @@ doc = false
 [[bin]]
 name = "miniz_compat"
 path = "fuzz_targets/miniz_compat.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fdeflate_compat"
+path = "fuzz_targets/fdeflate_compat.rs"
 test = false
 doc = false
