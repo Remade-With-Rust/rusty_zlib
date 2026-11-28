@@ -90,7 +90,9 @@ impl<'a> Pending<'a> {
         let dst = &mut self.buf.as_mut_slice()[start..][..8];
         // SAFETY: `dst` is exactly 8 elements long (the indexing above checked it), and a
         // `[u8; 8]` is a valid value for 8 `MaybeUninit<u8>`, which have alignment 1.
-        unsafe { core::ptr::write_unaligned(dst.as_mut_ptr().cast::<[u8; 8]>(), value.to_le_bytes()) };
+        unsafe {
+            core::ptr::write_unaligned(dst.as_mut_ptr().cast::<[u8; 8]>(), value.to_le_bytes())
+        };
         self.pending += 8;
     }
 

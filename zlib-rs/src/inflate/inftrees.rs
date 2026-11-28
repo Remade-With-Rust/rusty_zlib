@@ -183,7 +183,11 @@ pub(crate) fn inflate_table(
         while huff & inc != 0 {
             inc >>= 1;
         }
-        huff = if inc != 0 { (huff & (inc - 1)) + inc } else { 0 };
+        huff = if inc != 0 {
+            (huff & (inc - 1)) + inc
+        } else {
+            0
+        };
 
         // go to next symbol, update count, len
         sym += 1;

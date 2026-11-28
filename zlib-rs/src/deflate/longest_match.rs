@@ -35,7 +35,11 @@ const ACCEPT_MASK: [u64; 8] = {
     let mut t = [0u64; 8];
     let mut n = 0;
     while n < 8 {
-        t[n] = if n == 7 { u64::MAX } else { (1u64 << (8 * (n + 1))) - 1 };
+        t[n] = if n == 7 {
+            u64::MAX
+        } else {
+            (1u64 << (8 * (n + 1))) - 1
+        };
         n += 1;
     }
     t
@@ -166,7 +170,6 @@ fn longest_match_help<const SLOW: bool, const EARLY_EXIT: bool>(
             mbase_start = mbase_start.wrapping_sub(match_offset as usize);
             mbase_end = mbase_end.wrapping_sub(match_offset as usize);
         }
-
     } else {
         // must initialize this variable
         limit_base = 0;

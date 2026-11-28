@@ -102,7 +102,12 @@ impl<'a> Writer<'a> {
     pub unsafe fn push_unchecked(&mut self, byte: u8) {
         debug_assert!(self.filled < self.capacity());
         // SAFETY: the caller guarantees `filled < capacity`, so the write is inside `buf`.
-        unsafe { self.buf.as_mut_ptr().add(self.filled).write(MaybeUninit::new(byte)) };
+        unsafe {
+            self.buf
+                .as_mut_ptr()
+                .add(self.filled)
+                .write(MaybeUninit::new(byte))
+        };
         self.filled += 1;
     }
 

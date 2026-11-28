@@ -1523,7 +1523,11 @@ impl<'a> State<'a> {
         // provably below `DIST_CODE.len()` (512) and the per-match bounds check is gone.
         // For every valid distance the index is the same as upstream's.
         debug_assert!(dist < 32768);
-        let index = if dist < 256 { dist } else { 256 + (dist >> 7) as u8 as usize };
+        let index = if dist < 256 {
+            dist
+        } else {
+            256 + (dist >> 7) as u8 as usize
+        };
         self::trees_tbl::DIST_CODE[index]
     }
 
@@ -1989,11 +1993,7 @@ impl<const N: usize> TreeDesc<N> {
 /// tree descriptor out of the state (`mem::swap` with `TreeDesc::EMPTY`, 2.3 KB for the
 /// literal tree) and back again. Only the two counters are needed, and they are disjoint
 /// fields, so the descriptor is now borrowed in place.
-fn build_tree<const N: usize>(
-    opt_len: &mut usize,
-    static_len: &mut usize,
-    desc: &mut TreeDesc<N>,
-) {
+fn build_tree<const N: usize>(opt_len: &mut usize, static_len: &mut usize, desc: &mut TreeDesc<N>) {
     let tree = &mut desc.dyn_tree;
     let stree = desc.stat_desc.static_tree;
     let elements = desc.stat_desc.elems;
@@ -2348,7 +2348,11 @@ fn build_bl_tree(state: &mut State) -> usize {
 
     /* Build the bit length tree: */
     {
-        build_tree(&mut state.opt_len, &mut state.static_len, &mut state.bl_desc);
+        build_tree(
+            &mut state.opt_len,
+            &mut state.static_len,
+            &mut state.bl_desc,
+        );
     }
 
     /* opt_len now includes the length of the tree representations, except
