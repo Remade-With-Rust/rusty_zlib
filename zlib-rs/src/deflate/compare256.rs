@@ -8,11 +8,33 @@ pub fn compare256_slice(src0: &[u8], src1: &[u8]) -> usize {
     compare256(src0, src1)
 }
 
-/// On aarch64, we compare 64 bytes to start, whereas on other targets, it's
-/// 16 (WASM, LoongArch, x86_64 with AVX512) or 32 (x86_64 with AVX2), which
-/// makes the optimization here redundant or not worth it.
+/// `compare256_slice` optimized for `deflate_quick`, which finds many short matches.
+///
+/// House delta (rusty_zlib): upstream aliases this to `compare256_slice` on
+/// non-aarch64, reasoning that the SIMD kernels already compare 16-32 bytes up
+/// front. Measured under callgrind on silesia at level 1, the kernel itself was
+/// ~11 instructions per call, but the out-of-line wrapper, the runtime feature
+/// dispatch and the two calls added ~17 more. Most quick matches are short, so
+/// an inline 8-byte prefix check returns before any of that. Result is
+/// identical: the index of the first differing byte, or the kernel's answer.
 #[cfg(not(target_arch = "aarch64"))]
-pub use compare256_slice as compare256_quick_slice;
+#[inline]
+pub fn compare256_quick_slice(src0: &[u8], src1: &[u8]) -> usize {
+    let src0 = first_chunk::<_, 256>(src0).unwrap();
+    let src1 = first_chunk::<_, 256>(src1).unwrap();
+
+    // Little-endian so that trailing_zeros names the FIRST differing byte on
+    // every target, big-endian included.
+    let a = u64::from_le_bytes(*first_chunk(src0).unwrap());
+    let b = u64::from_le_bytes(*first_chunk(src1).unwrap());
+
+    let diff = a ^ b;
+    if diff != 0 {
+        return (diff.trailing_zeros() / 8) as usize;
+    }
+
+    compare256(src0, src1)
+}
 
 /// `compare256_slice` optimized for `deflate_quick`, which finds many short matches.
 #[cfg(target_arch = "aarch64")]
