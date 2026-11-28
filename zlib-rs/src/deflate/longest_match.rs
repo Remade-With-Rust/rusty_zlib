@@ -27,7 +27,11 @@ pub fn longest_match(state: &crate::deflate::State, cur_match: u16) -> (usize, u
     }
 }
 
-#[inline]
+// Out of line on purpose: inlined into deflate_slow, the walk's invariants (mbase_start, prev,
+// wmask, limit) were spilled to that big frame and reloaded on every chain candidate. Its own
+// frame costs one call + prologue per walk (4.5M walks on c9) and keeps them in registers:
+// c9 -131.2M Ir (-4.15%).
+#[inline(never)]
 pub fn longest_match_slow(state: &crate::deflate::State, cur_match: u16) -> (usize, u16) {
     longest_match_help::<true, false>(state, cur_match)
 }
