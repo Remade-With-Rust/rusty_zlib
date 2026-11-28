@@ -22,6 +22,8 @@ libz-rs-sys = { git = "https://github.com/Remade-With-Rust/rusty_zlib", tag = "v
 |---|---|---|
 | 1 | Cherry-picked upstream `dac3c0a` | a correctness fix that landed after v0.6.9 |
 | 2 | `NOTICE`, `HOUSE.md` | G10: forks keep upstream's licence and add a NOTICE |
+| 3 | `bench/`: housebench plus the `abba.ps1` pinned A/B driver | one timing harness that every speed claim goes through |
+| 4 | `compare256_quick_slice`: inline 8-byte prefix check on non-aarch64 | L1 −4.13% instructions, byte-identical; clock not yet confirmed |
 
 ## Gates (portfolio.md §2), Fork kind
 
