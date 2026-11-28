@@ -108,6 +108,17 @@ spread.
 
 Codec code is unchanged; output is identical to 0.1.2.
 
+### Unreleased: `miniz-compat` (branch `compat-miniz`)
+
+| # | Change | Why |
+|---|---|---|
+| 15 | `compat::miniz` behind the `miniz-compat` feature (off by default; implies `rust-allocator`): miniz_oxide 0.8.9's compressor vendored verbatim, `#![forbid(unsafe_code)]`, Adler-32 from `crate::adler32` | rusty_exr, rusty_png and the MKV muxer have output pinned to `miniz_oxide::deflate::compress_to_vec_zlib` and its streaming API. Porting is a path-prefix swap: `miniz_oxide::` becomes `rusty_zlib::compat::miniz::` |
+| 16 | `bench/miniz-diff`: byte-for-byte against miniz_oxide 0.8.9 | 22,344 cases identical: one-shot raw and zlib at L0-10 on silesia slices and the whole tar, png.raw, random and repetitive data; streaming with random input/output chunking and None/Partial/Sync/Full/Finish flushes, all strategies; `core::compress_to_output` and `core::compress` |
+| 17 | fuzz target `miniz_compat` (differential vs miniz_oxide 0.8.9) | 76,684 runs in 10 min, no finding |
+
+The default build is unchanged: the module is compiled only with the feature. miniz_oxide 0.9.1
+differs from 0.8.9 (zlib header at L0, RLE window bits, `MZFlush::Partial`), so the pin is 0.8.9.
+
 ## Gates (portfolio.md §2), Library kind
 
 | Gate | Status | Note |

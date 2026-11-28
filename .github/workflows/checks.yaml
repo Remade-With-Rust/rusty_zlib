@@ -283,6 +283,7 @@ jobs:
         run: |
           cargo check --target ${{ matrix.target }} -p rusty_zlib --no-default-features
           cargo check --target ${{ matrix.target }} -p rusty_zlib --no-default-features --features rust-allocator
+          cargo check --target ${{ matrix.target }} -p rusty_zlib --no-default-features --features miniz-compat
 
   # house: a `default-features = false` build must not silently fall back to scalar code.
   # x86-64 CPU detection works without `std` since 0.1.2; this fails if that regresses.
