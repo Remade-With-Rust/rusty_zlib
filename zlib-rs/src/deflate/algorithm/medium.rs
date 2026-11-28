@@ -279,11 +279,13 @@ fn fizzle_matches(window: &[u8], max_dist: usize, current: &mut Match, next: &mu
         return;
     }
 
-    let m = &window[(-(current.match_length as isize) + 1 + next.match_start as isize) as usize..];
-    let orig = &window[(-(current.match_length as isize) + 1 + next.strstart as isize) as usize..];
+    // Both offsets are non-negative after the checks above. Only the first byte of each is
+    // read, so fetch those bytes directly instead of building two tail slices.
+    let m = (next.match_start as usize + 1) - current.match_length as usize;
+    let orig = (next.strstart as usize + 1) - current.match_length as usize;
 
     /* quick exit check.. if this fails then don't bother with anything else */
-    if m[0] != orig[0] {
+    if window[m] != window[orig] {
         return;
     }
 
