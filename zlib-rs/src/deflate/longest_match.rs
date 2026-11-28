@@ -2,6 +2,33 @@ use crate::deflate::{Pos, State, MIN_LOOKAHEAD, STD_MAX_MATCH, STD_MIN_MATCH};
 
 const EARLY_EXIT_TRIGGER_LEVEL: i8 = 5;
 
+/// `SCAN_END_OFFSET[n]` is the read offset of the end-of-match probe for a best length `n`:
+/// `n - 1`, minus 2 when `n >= 4`, minus a further 4 when `n >= 8`, so that the 2/4/8-byte read
+/// covers the byte that would extend the match. One load replaces the compare/setcc/cmov chain
+/// at walk entry and after every improvement. `n` never exceeds STD_MAX_MATCH; index 0 (never
+/// used: best_len starts at >= 2) holds 0.
+const SCAN_END_OFFSET: [u16; STD_MAX_MATCH + 1] = {
+    let mut t = [0u16; STD_MAX_MATCH + 1];
+    let mut n = 1;
+    while n <= STD_MAX_MATCH {
+        let mut off = n - 1;
+        if n >= core::mem::size_of::<u32>() {
+            off -= 2;
+            if n >= core::mem::size_of::<u64>() {
+                off -= 4;
+            }
+        }
+        t[n] = off as u16;
+        n += 1;
+    }
+    t
+};
+
+#[inline(always)]
+fn scan_end_offset(best_len: usize) -> usize {
+    SCAN_END_OFFSET[best_len] as usize
+}
+
 /// `ACCEPT_MASK[n]` covers the low `n + 1` bytes of a little-endian u64: a candidate beats a
 /// best length `n < 8` exactly when those bytes of `scan ^ match` are all zero.
 const ACCEPT_MASK: [u64; 8] = {
@@ -84,13 +111,7 @@ fn longest_match_help<const SLOW: bool, const EARLY_EXIT: bool>(
     };
 
     // Calculate read offset which should only extend an extra byte to find the next best match length.
-    let mut offset = best_len - 1;
-    if best_len >= core::mem::size_of::<u32>() {
-        offset -= 2;
-        if best_len >= core::mem::size_of::<u64>() {
-            offset -= 4;
-        }
-    }
+    let mut offset = scan_end_offset(best_len);
 
     let mut mbase_start = window.as_ptr();
     let mut mbase_end = window[offset..].as_ptr();
@@ -292,13 +313,7 @@ fn longest_match_help<const SLOW: bool, const EARLY_EXIT: bool>(
                 return (best_len, match_start);
             }
 
-            offset = best_len - 1;
-            if best_len >= core::mem::size_of::<u32>() {
-                offset -= 2;
-                if best_len >= core::mem::size_of::<u64>() {
-                    offset -= 4;
-                }
-            }
+            offset = scan_end_offset(best_len);
 
             scan_end = window[strstart + offset..].as_ptr();
 
