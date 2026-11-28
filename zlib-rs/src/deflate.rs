@@ -1973,7 +1973,18 @@ impl<const N: usize> TreeDesc<N> {
     };
 }
 
-fn build_tree<const N: usize>(state: &mut State, desc: &mut TreeDesc<N>) {
+/// `opt_len` and `static_len` are the block's running bit counts (`State::opt_len`,
+/// `State::static_len`).
+///
+/// House delta (rusty_zlib): upstream took `&mut State`, so each caller had to move the
+/// tree descriptor out of the state (`mem::swap` with `TreeDesc::EMPTY`, 2.3 KB for the
+/// literal tree) and back again. Only the two counters are needed, and they are disjoint
+/// fields, so the descriptor is now borrowed in place.
+fn build_tree<const N: usize>(
+    opt_len: &mut usize,
+    static_len: &mut usize,
+    desc: &mut TreeDesc<N>,
+) {
     let tree = &mut desc.dyn_tree;
     let stree = desc.stat_desc.static_tree;
     let elements = desc.stat_desc.elems;
@@ -1999,9 +2010,9 @@ fn build_tree<const N: usize>(state: &mut State, desc: &mut TreeDesc<N>) {
 
         heap.heap[heap.heap_len] = Heap::<N>::entry(1, 0, node);
         *tree[node].freq_mut() = 1;
-        state.opt_len -= 1;
+        *opt_len -= 1;
         if !stree.is_empty() {
-            state.static_len -= stree[node].len() as usize;
+            *static_len -= stree[node].len() as usize;
         }
         /* node is 0 or 1 so it does not have extra bits */
     }
@@ -2022,14 +2033,15 @@ fn build_tree<const N: usize>(state: &mut State, desc: &mut TreeDesc<N>) {
 
     // At this point, the fields freq and dad are set. We can now
     // generate the bit lengths.
-    let bl_count = gen_bitlen(state, &mut heap, desc);
+    let bl_count = gen_bitlen(opt_len, static_len, &mut heap, desc);
 
     // The field len is now set, we can generate the bit codes
     gen_codes(&mut desc.dyn_tree, max_code, &bl_count);
 }
 
 fn gen_bitlen<const N: usize>(
-    state: &mut State,
+    opt_len: &mut usize,
+    static_len: &mut usize,
     heap: &mut Heap<N>,
     desc: &mut TreeDesc<N>,
 ) -> [u16; MAX_BITS + 1] {
@@ -2073,10 +2085,10 @@ fn gen_bitlen<const N: usize>(
         }
 
         let f = tree[n].freq() as usize;
-        state.opt_len += f * (bits as usize + xbits);
+        *opt_len += f * (bits as usize + xbits);
 
         if !stree.is_empty() {
-            state.static_len += f * (stree[n].len() as usize + xbits);
+            *static_len += f * (stree[n].len() as usize + xbits);
         }
     }
 
@@ -2119,8 +2131,8 @@ fn gen_bitlen<const N: usize>(
 
             if tree[m].len() != bits {
                 // Tracev((stderr, "code %d bits %d->%u\n", m, tree[m].Len, bits));
-                state.opt_len += (bits * tree[m].freq()) as usize;
-                state.opt_len -= (tree[m].len() * tree[m].freq()) as usize;
+                *opt_len += (bits * tree[m].freq()) as usize;
+                *opt_len -= (tree[m].len() * tree[m].freq()) as usize;
                 *tree[m].len_mut() = bits;
             }
 
@@ -2308,10 +2320,7 @@ fn build_bl_tree(state: &mut State) -> usize {
 
     /* Build the bit length tree: */
     {
-        let mut tmp = TreeDesc::EMPTY;
-        core::mem::swap(&mut tmp, &mut state.bl_desc);
-        build_tree(state, &mut tmp);
-        core::mem::swap(&mut tmp, &mut state.bl_desc);
+        build_tree(&mut state.opt_len, &mut state.static_len, &mut state.bl_desc);
     }
 
     /* opt_len now includes the length of the tree representations, except
@@ -2369,11 +2378,7 @@ fn zng_tr_flush_block(
         }
 
         {
-            let mut tmp = TreeDesc::EMPTY;
-            core::mem::swap(&mut tmp, &mut state.l_desc);
-
-            build_tree(state, &mut tmp);
-            core::mem::swap(&mut tmp, &mut state.l_desc);
+            build_tree(&mut state.opt_len, &mut state.static_len, &mut state.l_desc);
 
             trace!(
                 "\nlit data: dyn {}, stat {}",
@@ -2383,10 +2388,7 @@ fn zng_tr_flush_block(
         }
 
         {
-            let mut tmp = TreeDesc::EMPTY;
-            core::mem::swap(&mut tmp, &mut state.d_desc);
-            build_tree(state, &mut tmp);
-            core::mem::swap(&mut tmp, &mut state.d_desc);
+            build_tree(&mut state.opt_len, &mut state.static_len, &mut state.d_desc);
 
             trace!(
                 "\ndist data: dyn {}, stat {}",
