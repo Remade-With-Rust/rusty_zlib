@@ -10,6 +10,22 @@ use crate::{
 };
 
 pub fn deflate_slow(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockState {
+    // House delta: dense levels also take 3-byte matches (see `h3_probe`). The choice is a const
+    // parameter, so the zlib-ng table's instantiation compiles to the upstream loop with no
+    // 3-byte-table code in it at all.
+    if stream.state.config().hash3 && stream.state.strategy == Strategy::Default {
+        stream.state.init_h3();
+        deflate_slow_impl::<true>(stream, flush)
+    } else {
+        deflate_slow_impl::<false>(stream, flush)
+    }
+}
+
+#[inline(always)]
+fn deflate_slow_impl<const H3: bool>(
+    stream: &mut DeflateStream,
+    flush: DeflateFlush,
+) -> BlockState {
     let mut hash_head; /* head of hash chain */
     let mut bflush; /* set if current block must be flushed */
     let mut dist;
@@ -17,11 +33,7 @@ pub fn deflate_slow(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSta
 
     let use_longest_match_slow = stream.state.max_chain_length > 1024;
 
-    // House delta: dense levels also look for 3-byte matches (see `h3_probe`).
-    let use_h3 = stream.state.config().hash3 && stream.state.strategy == Strategy::Default;
-    if use_h3 {
-        stream.state.init_h3();
-    }
+    let use_h3 = H3;
     let max_dist = stream.state.max_dist();
 
     let mut match_available = stream.state.match_available;
