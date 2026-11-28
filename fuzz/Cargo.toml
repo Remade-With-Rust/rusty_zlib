@@ -100,3 +100,9 @@ name = "inflate_streams"
 path = "fuzz_targets/inflate_streams.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "dense_roundtrip"
+path = "fuzz_targets/dense_roundtrip.rs"
+test = false
+doc = false
