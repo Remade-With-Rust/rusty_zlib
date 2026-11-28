@@ -1792,6 +1792,21 @@ pub(crate) const MIN_LOOKAHEAD: usize = STD_MAX_MATCH + STD_MIN_MATCH + 1;
 pub(crate) fn fill_window(stream: &mut DeflateStream) {
     debug_assert!(stream.state.lookahead < MIN_LOOKAHEAD);
 
+    // House delta (rusty_zlib): at the end of the input the compress loops call this once per
+    // position for the last ~262 positions (lookahead stays below MIN_LOOKAHEAD). With no input
+    // left and no slide due the loop below only re-checks and breaks; answer that first, before
+    // any of the loop's setup, so the early-exit path stays short (and shrink-wrappable).
+    {
+        let state = &*stream.state;
+        if stream.avail_in == 0 && state.strstart < state.w_size + state.max_dist() {
+            assert!(
+                state.strstart <= state.window_size - MIN_LOOKAHEAD,
+                "not enough room for search"
+            );
+            return;
+        }
+    }
+
     let wsize = stream.state.w_size;
 
     loop {
