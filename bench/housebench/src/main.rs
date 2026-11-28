@@ -1,0 +1,80 @@
+//! House A/B benchmark. In-memory, fixed WORK (not fixed time), real clock.
+//!
+//! usage: housebench c <level> <iters> <input>      compress
+//!        housebench d <iters> <input.zlib>         decompress
+//!        housebench mk <level> <input> <out.zlib>  write a compressed fixture
+//!
+//! Prints one line: mode, level, loops, min_ms, med_ms, MB/s(min), out_len, fnv.
+//! out_len + fnv are the work-parity anchor: both arms must print the same.
+use std::time::Instant;
+use zlib_rs::{compress_bound, compress_slice, decompress_slice, DeflateConfig, InflateConfig, ReturnCode};
+
+fn fnv(b: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &x in b {
+        h ^= x as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    match a[1].as_str() {
+        "mk" => {
+            let level: i32 = a[2].parse().unwrap();
+            let input = std::fs::read(&a[3]).unwrap();
+            let mut out = vec![0u8; compress_bound(input.len())];
+            let (o, rc) = compress_slice(&mut out, &input, DeflateConfig::new(level));
+            assert_eq!(rc, ReturnCode::Ok);
+            std::fs::write(&a[4], o).unwrap();
+        }
+        "c" => {
+            let level: i32 = a[2].parse().unwrap();
+            let iters: usize = a[3].parse().unwrap();
+            let input = std::fs::read(&a[4]).unwrap();
+            let mut out = vec![0u8; compress_bound(input.len())];
+            let mut t = Vec::with_capacity(iters);
+            let (mut len, mut h) = (0, 0);
+            for _ in 0..iters {
+                let s = Instant::now();
+                let (o, rc) = compress_slice(&mut out, &input, DeflateConfig::new(level));
+                let e = s.elapsed().as_secs_f64() * 1e3;
+                assert_eq!(rc, ReturnCode::Ok);
+                len = o.len();
+                h = fnv(o);
+                t.push(e);
+            }
+            report("c", level, &mut t, input.len(), len, h);
+        }
+        "d" => {
+            let iters: usize = a[2].parse().unwrap();
+            let input = std::fs::read(&a[3]).unwrap();
+            let mut out = vec![0u8; 64 << 20];
+            let mut t = Vec::with_capacity(iters);
+            let (mut len, mut h) = (0, 0);
+            for _ in 0..iters {
+                let s = Instant::now();
+                let (o, rc) = decompress_slice(&mut out, &input, InflateConfig::default());
+                let e = s.elapsed().as_secs_f64() * 1e3;
+                assert_eq!(rc, ReturnCode::Ok);
+                len = o.len();
+                h = fnv(o);
+                t.push(e);
+            }
+            report("d", -1, &mut t, len, len, h);
+        }
+        m => panic!("bad mode {m}"),
+    }
+}
+
+fn report(mode: &str, level: i32, t: &mut [f64], raw: usize, len: usize, h: u64) {
+    t.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let min = t[0];
+    let med = t[t.len() / 2];
+    println!(
+        "{mode} L{level} loops={} min_ms={min:.3} med_ms={med:.3} MBps={:.1} out_len={len} fnv={h:016x}",
+        t.len(),
+        raw as f64 / 1e6 / (min / 1e3)
+    );
+}

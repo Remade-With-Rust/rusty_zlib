@@ -11,3 +11,5 @@ target/
 
 # Ignore VIM swap files
 *swp
+bench/housebench/target/
+bench/*.zlib

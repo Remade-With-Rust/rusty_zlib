@@ -1,0 +1,17 @@
+[package]
+name = "housebench"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Standalone (not a workspace member): the same source is built against two
+# library trees -- this repo, and a git worktree of the baseline commit.
+[workspace]
+
+[dependencies]
+zlib-rs = { path = "../../zlib-rs" }
+
+[profile.release]
+debug = true
+codegen-units = 1
+lto = "fat"
