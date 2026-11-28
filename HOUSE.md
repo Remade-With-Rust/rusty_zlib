@@ -61,6 +61,43 @@ L6 and L9 executed about 10% fewer instructions and did not get faster. The chai
 bound by memory latency, not by instruction count. That is the next campaign's question; this
 release makes no time claim for those levels.
 
+### 0.1.2: adoption fixes (2026-11-28)
+
+These come from rusty_pdf's gate on 0.1.1. 0.1.1 passed for correctness there: identical output
+to zlib-rs 0.6.9 on 10,313 Flate streams and 2,414 raw images, and no panics on hostile input.
+These four things blocked adoption. Codec code is unchanged from 0.1.1, and output is
+byte-identical (L0-9, decompress and the small-stream anchors re-checked).
+
+| # | Change | Why |
+|---|---|---|
+| 6 | `compat/zlib-rs`: an unpublished `zlib-rs` 0.6.9 that re-exports rusty_zlib | flate2 users switch with one `[patch.crates-io]` line. Cargo ignores a patch to `rusty_zlib 0.1.x` because the name and version requirement don't match. |
+| 7 | x86-64 CPU detection without `std` (`cpuid` and `xgetbv` from `core::arch`), plus `simd_path()` | `default-features = false` without `std` used to run scalar on every CPU. It now reaches AVX2. The `simd-reach` CI job asserts it, and a unit test checks the result against std's detection. |
+| 8 | Defaults are `std` only; `c-allocator` is opt-in | Behaviour is unchanged (the Rust allocator already took precedence), and the default build no longer compiles the malloc path |
+| 9 | Fuzz target `inflate_streams`: differential raw, zlib, gzip and auto inflate against zlib-ng, with 1-byte to 4 KiB output pieces | The campaign's new `unsafe` in inflate had not been fuzzed. Campaign results are below. |
+| 10 | housebench `p`/`pd`: 163 streams of 12.8 KB | PDF-sized streams, between the init-dominated 4 KiB workload and whole-file streaming |
+| 11 | MSRV 1.75 verified (`cargo +1.75 check`, including the no-default builds and the shim). CI checks it too. | it had been declared and never checked |
+
+**Fuzz campaign** (cargo-fuzz, libFuzzer, nightly, WSL x86-64 AVX2; 1 CPU-hour per target on
+the 0.1.1 inflate code):
+
+| target | covers | inputs run | result |
+|---|---|---|---|
+| `inflate_streams` | raw, zlib, gzip and auto inflate; output pieces from 1 B to 4 KiB; differential against zlib-ng | 2,381,112 | clean |
+| `uncompress_random_input` | zlib, random bytes; differential against zlib-ng | 16,147,003 | clean |
+| `inflate_chunked` | zlib, input fed in fuzzer-sized chunks; round trip | 3,563,214 | clean |
+| `infback` | raw, through the callback API | 3,735,324 | clean |
+
+**Clock, PDF-sized streams, against 0.1.0** (pinned ABBA, same bench source in both arms, work
+parity by out_len+FNV; the null arm read 1.02 paired, z = 0.58):
+
+| workload | paired ratio | wins | z |
+|---|---|---|---|
+| pd, decompress 163 x 12.8 KB | 1.027x | 14/16 | 3.00 |
+| p6, L6 compress 163 x 12.8 KB | 1.028x | 13/16 | 2.50 |
+
+Both wins are real by the paired count, but small, and they sit at the size of the null arm's
+spread.
+
 ## Gates (portfolio.md §2), Library kind
 
 | Gate | Status | Note |
@@ -69,7 +106,7 @@ release makes no time claim for those levels.
 | G2 no C | pass for the shipped crate | `test-libz-rs-sys` depends on `libz-sys` (zlib-ng, C) **as the conformance oracle only**. It is a test crate and is never published. |
 | G3 targets | pass | host; `wasm32-unknown-unknown`; `riscv32imc-unknown-none-elf` with `--no-default-features` |
 | G10 licence | pass | the Zlib licence is kept as upstream ships it, plus NOTICE |
-| Tests | pass | `rusty_zlib` 92/92; `test-libz-rs-sys` 280/280 against the C oracle |
+| Tests | pass | `rusty_zlib` 95/95 (with `c-allocator`); `test-libz-rs-sys` 280/280 against the C oracle |
 
 ## Optimisation rules
 

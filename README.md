@@ -18,6 +18,21 @@ rusty_zlib = "0.1"
 use rusty_zlib::{compress_bound, compress_slice, DeflateConfig, ReturnCode};
 ```
 
+### Using it under flate2 (no code changes)
+
+flate2's `zlib-rs` backend depends on `zlib-rs ^0.6`. The repo carries an unpublished shim,
+[compat/zlib-rs](compat/zlib-rs/README.md): a package named `zlib-rs` at 0.6.9 that re-exports
+rusty_zlib. One line in your workspace root switches flate2 over:
+
+```toml
+[patch.crates-io]
+zlib-rs = { git = "https://github.com/Remade-With-Rust/rusty_zlib", tag = "v0.1.2" }
+```
+
+Check it took with `cargo tree -e normal,features -i rusty_zlib`. Cargo ignores a patch that
+does not match and does not warn. `rusty_zlib::simd_path()` reports which SIMD path a build
+reaches (`"avx2"`, `"neon"`, `"scalar"`, ...).
+
 - What we changed on top of upstream, and why: [HOUSE.md](HOUSE.md)
 - Credit and licence: [NOTICE](NOTICE). The upstream zlib licence is kept unchanged.
 
