@@ -2154,6 +2154,25 @@ fn isgraph(c: u8) -> bool {
     (c > 0x20) && (c <= 0x7E)
 }
 
+/// `x.reverse_bits()` through a 256-entry byte table.
+///
+/// House delta (rusty_zlib): x86-64 has no bit-reverse instruction, so `u16::reverse_bits`
+/// lowers to a byte swap plus three mask-and-shift rounds for every code `gen_codes`
+/// assigns. Two byte lookups give the same value.
+#[inline(always)]
+fn reverse_u16(x: u16) -> u16 {
+    const REV8: [u8; 256] = {
+        let mut t = [0u8; 256];
+        let mut i = 0;
+        while i < 256 {
+            t[i] = (i as u8).reverse_bits();
+            i += 1;
+        }
+        t
+    };
+    ((REV8[(x & 0xff) as usize] as u16) << 8) | REV8[(x >> 8) as usize] as u16
+}
+
 fn gen_codes(tree: &mut [Value], max_code: usize, bl_count: &[u16]) {
     /* tree: the tree to decorate */
     /* max_code: largest code with non zero frequency */
@@ -2187,7 +2206,7 @@ fn gen_codes(tree: &mut [Value], max_code: usize, bl_count: &[u16]) {
 
         /* Now reverse the bits */
         assert!((1..=15).contains(&len), "code length must be 1-15");
-        *tree[n].code_mut() = next_code[len as usize].reverse_bits() >> (16 - len);
+        *tree[n].code_mut() = reverse_u16(next_code[len as usize]) >> (16 - len);
         next_code[len as usize] += 1;
 
         if tree != self::trees_tbl::STATIC_LTREE.as_slice() {
@@ -3448,6 +3467,13 @@ mod test {
     use super::*;
 
     use core::{ffi::CStr, sync::atomic::AtomicUsize};
+
+    #[test]
+    fn reverse_u16_matches_reverse_bits() {
+        for x in 0..=u16::MAX {
+            assert_eq!(super::reverse_u16(x), x.reverse_bits());
+        }
+    }
 
     #[test]
     fn detect_data_type_basic() {
