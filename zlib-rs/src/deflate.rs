@@ -1064,7 +1064,7 @@ impl<'a> BitWriter<'a> {
     #[inline(always)]
     fn send_bits(&mut self, val: u64, len: u8) {
         debug_assert!(len <= 64);
-        debug_assert!(self.bits_valid <= 64);
+        debug_assert!(self.bits_valid < 64);
 
         let total_bits = len + self.bits_valid;
 
@@ -1079,17 +1079,17 @@ impl<'a> BitWriter<'a> {
         }
     }
 
+    // House delta (rusty_zlib): upstream first tested `bits_valid == 64` here. That state
+    // cannot reach this function: every writer of `bits_valid` leaves it below 64
+    // (`send_bits` leaves `total - 64 < len`, `flush_bits` leaves at most 7), so the merge
+    // below is the only overflow case.
+    #[inline(never)]
     fn send_bits_overflow(&mut self, val: u64, total_bits: u8) {
-        if self.bits_valid == Self::BIT_BUF_SIZE {
-            self.pending.extend_u64_le(self.bit_buffer);
-            self.bit_buffer = val;
-            self.bits_valid = total_bits - Self::BIT_BUF_SIZE;
-        } else {
-            self.bit_buffer |= val << self.bits_valid;
-            self.pending.extend_u64_le(self.bit_buffer);
-            self.bit_buffer = val >> (Self::BIT_BUF_SIZE - self.bits_valid);
-            self.bits_valid = total_bits - Self::BIT_BUF_SIZE;
-        }
+        debug_assert!(self.bits_valid < Self::BIT_BUF_SIZE);
+        self.bit_buffer |= val << self.bits_valid;
+        self.pending.extend_u64_le(self.bit_buffer);
+        self.bit_buffer = val >> (Self::BIT_BUF_SIZE - self.bits_valid);
+        self.bits_valid = total_bits - Self::BIT_BUF_SIZE;
     }
 
     fn send_code(&mut self, code: usize, tree: &[Value]) {
