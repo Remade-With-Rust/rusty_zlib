@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use crate::deflate::compare256::first_chunk;
 use crate::deflate::hash_calc::StandardHashCalc;
 use crate::{
     deflate::{
@@ -94,27 +95,33 @@ pub fn deflate_quick(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSt
         }
 
         let lc = if state.lookahead >= WANT_MIN_MATCH {
-            macro_rules! first_four_bytes {
-                ($slice:expr, $offset:expr) => {
-                    u32::from_le_bytes($slice[$offset..$offset + 4].try_into().unwrap())
-                };
-            }
+            let strstart = state.strstart;
+            let window = state.window.filled();
 
-            let str_val = {
-                let str_start = &state.window.filled()[state.strstart..];
-                first_four_bytes!(str_start, 0)
-            };
-            let hash_head = StandardHashCalc::quick_insert_value(state, state.strstart, str_val);
-            let dist = state.strstart as isize - hash_head as isize;
+            // Invariant: `strstart + MIN_LOOKAHEAD <= window_size` (asserted at the end of
+            // `fill_window`, and `strstart + lookahead <= window_size` otherwise), so this
+            // fixed-size view never fails. Every read relative to `strstart` below is then
+            // provably in bounds.
+            let cur: &[u8; MIN_LOOKAHEAD] = first_chunk(&window[strstart..]).unwrap();
+            let str_val = u32::from_le_bytes([cur[0], cur[1], cur[2], cur[3]]);
 
-            if dist <= state.max_dist() as isize && dist > 0 {
-                let match_start = &state.window.filled()[hash_head as usize..];
+            let hash_head = StandardHashCalc::quick_insert_value_in(
+                &mut state.head,
+                &mut state.prev,
+                strstart,
+                str_val,
+            ) as usize;
 
-                if str_val == first_four_bytes!(match_start, 0) {
-                    let mut match_len = crate::deflate::compare256::compare256_quick_slice(
-                        &state.window.filled()[state.strstart + 2..],
-                        &match_start[2..],
-                    ) + 2;
+            // Same test as `0 < strstart - hash_head <= max_dist`, in unsigned form so LLVM
+            // can carry `hash_head < strstart` into the window bounds below.
+            if hash_head < strstart && strstart - hash_head <= state.max_dist() {
+                // `hash_head < strstart`, so the 258 bytes from `hash_head` lie inside the
+                // window.
+                let m: &[u8; STD_MAX_MATCH] = first_chunk(&window[hash_head..]).unwrap();
+
+                if str_val == u32::from_le_bytes([m[0], m[1], m[2], m[3]]) {
+                    let mut match_len =
+                        crate::deflate::compare256::compare256_quick_slice(&cur[2..], &m[2..]) + 2;
 
                     if match_len >= WANT_MIN_MATCH {
                         match_len = Ord::min(match_len, state.lookahead);
@@ -123,9 +130,10 @@ pub fn deflate_quick(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSt
                         // TODO do this with a debug_assert?
                         // check_match(s, state.strstart, hash_head, match_len);
 
-                        // The `dist` value is a distance within the window,
-                        // and MAX_WBITS == 15 (32k), hence a u16 can always represent this value.
-                        let dist = u16::try_from(dist).unwrap();
+                        // `0 < dist <= max_dist < 2^15` (MAX_WBITS == 15), so this is the
+                        // identity; written so LLVM sees `dist - 1 < 2^15` and drops the
+                        // distance-code table bounds check and the u16 conversion check.
+                        let dist = (((strstart - hash_head - 1) & 0x7FFF) + 1) as u16;
 
                         state
                             .bit_writer
