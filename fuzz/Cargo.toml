@@ -31,7 +31,6 @@ rstest = "0.23.0"
 
 [dependencies.zlib-rs]
 package = "rusty_zlib"
-package = "rusty_zlib"
 path = "../zlib-rs"
 features =  ["__internal-fuzz"]
 
