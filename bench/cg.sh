@@ -11,19 +11,22 @@ set -e
 TAG=$1
 SRC=${2:-/mnt/f/coding/rusty_zlib}
 shift 2 2>/dev/null || shift $#
-WL=${*:-"c1 c6 c9 d6"}
+WL=${*:-"c1 c6 c9 d6 k1 k6 s"}
 CARGO=$HOME/.cargo/bin/cargo
 CORPUS=/mnt/f/coding/rusty_zlib/silesia-small.tar
 mkdir -p /tmp/cg /tmp/cgtarget
 export CARGO_TARGET_DIR=/tmp/cgtarget/$TAG
-(cd "$SRC/bench/housebench" && $CARGO build --release -q 2>&1 | grep -E "^error" && exit 1 || true)
 B=$CARGO_TARGET_DIR/release/housebench
+rm -f "$B"   # a failed build must not leave the previous binary to be measured
+(cd "$SRC/bench/housebench" && $CARGO build --release -q --bin housebench) || { echo "BUILD FAILED"; exit 1; }
 [ -x "$B" ] || { echo "BUILD FAILED"; exit 1; }
 [ -f /tmp/cg/silesia6.zlib ] || $B mk 6 $CORPUS /tmp/cg/silesia6.zlib
 [ -f /tmp/cg/silesia1.zlib ] || $B mk 1 $CORPUS /tmp/cg/silesia1.zlib
 for w in $WL; do
   case $w in
     c*) args="c ${w#c} 1 $CORPUS" ;;
+    k*) args="k ${w#k} 1 $CORPUS" ;;   # k6 = 512 x 4 KiB compress calls at L6
+    s*) args="kd 1 $CORPUS" ;;         # s  = 512 x 4 KiB decompress calls
     d*) args="d 1 /tmp/cg/silesia${w#d}.zlib" ;;
   esac
   out=$(valgrind --tool=callgrind --callgrind-out-file=/tmp/cg/${TAG}_$w.out $B $args 2>&1)

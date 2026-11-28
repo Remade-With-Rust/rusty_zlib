@@ -6,9 +6,9 @@ version = 4
 name = "housebench"
 version = "0.0.0"
 dependencies = [
- "zlib-rs",
+ "rusty_zlib",
 ]
 
 [[package]]
-name = "zlib-rs"
-version = "0.6.9"
+name = "rusty_zlib"
+version = "0.1.0"

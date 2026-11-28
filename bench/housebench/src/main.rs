@@ -3,6 +3,8 @@
 //! usage: housebench c <level> <iters> <input>      compress
 //!        housebench d <iters> <input.zlib>         decompress
 //!        housebench mk <level> <input> <out.zlib>  write a compressed fixture
+//!        housebench k <level> <iters> <input>      compress the first 2 MiB as 4 KiB calls
+//!        housebench kd <iters> <input>             compress (L6) then time decompressing those calls
 //!
 //! Prints one line: mode, level, loops, min_ms, med_ms, MB/s(min), out_len, fnv.
 //! out_len + fnv are the work-parity anchor: both arms must print the same.
@@ -63,6 +65,42 @@ fn main() {
                 t.push(e);
             }
             report("d", -1, &mut t, len, len, h);
+        }
+        // Small-input workload: per-call fixed cost (init, zeroing) dominates here.
+        "k" | "kd" => {
+            let decode = a[1] == "kd";
+            let (level, iters, path) = if decode { (6, &a[2], &a[3]) } else { (a[2].parse().unwrap(), &a[3], &a[4]) };
+            let iters: usize = iters.parse().unwrap();
+            let input = std::fs::read(path).unwrap();
+            let chunks: Vec<&[u8]> = input[..2 << 20].chunks(4096).collect();
+            let mut out = vec![0u8; compress_bound(4096)];
+            let packed: Vec<Vec<u8>> = chunks.iter().map(|c| {
+                let (o, rc) = compress_slice(&mut out, c, DeflateConfig::new(level));
+                assert_eq!(rc, ReturnCode::Ok);
+                o.to_vec()
+            }).collect();
+            let mut back = vec![0u8; 4096];
+            let mut t = Vec::with_capacity(iters);
+            let (mut len, mut h) = (0, 0u64);
+            for _ in 0..iters {
+                len = 0; h = 0;
+                let s = Instant::now();
+                if decode {
+                    for p in &packed {
+                        let (o, rc) = decompress_slice(&mut back, p, InflateConfig::default());
+                        assert_eq!(rc, ReturnCode::Ok);
+                        len += o.len(); h = h.rotate_left(5) ^ fnv(o);
+                    }
+                } else {
+                    for c in &chunks {
+                        let (o, rc) = compress_slice(&mut out, c, DeflateConfig::new(level));
+                        assert_eq!(rc, ReturnCode::Ok);
+                        len += o.len(); h = h.rotate_left(5) ^ fnv(o);
+                    }
+                }
+                t.push(s.elapsed().as_secs_f64() * 1e3);
+            }
+            report(&a[1], level, &mut t, 2 << 20, len, h);
         }
         m => panic!("bad mode {m}"),
     }
