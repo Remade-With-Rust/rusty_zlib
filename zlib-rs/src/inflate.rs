@@ -1670,75 +1670,111 @@ impl State<'_> {
                         // tables below are built, so look it up directly instead of matching on
                         // `len_table.codes` for every symbol.
                         debug_assert!(matches!(self.len_table.codes, Codes::Codes));
-                        while self.have < self.nlen + self.ndist {
+
+                        // The symbol loop runs on local copies of the bit reader and `have`.
+                        // Kept in `self`, both were stored back to memory on every symbol (the
+                        // bounds-checked `lens`/`codes_codes` writes can panic, so `self` had to
+                        // be current at each of them). Every exit from the loop writes the locals
+                        // back first (`save!`), so the state seen afterwards, including on an
+                        // early return for more input or on an error, is exactly what the
+                        // in-place version left.
+                        let mut br = self.bit_reader;
+                        let mut have = self.have;
+                        let total = self.nlen + self.ndist;
+                        let lbits = self.len_table.bits;
+
+                        macro_rules! save {
+                            () => {
+                                self.bit_reader = br;
+                                self.have = have;
+                            };
+                        }
+
+                        macro_rules! local_need {
+                            ($result:expr) => {
+                                if let Err(return_code) = $result {
+                                    save!();
+                                    self.mode = mode;
+                                    return self.inflate_leave(return_code);
+                                }
+                            };
+                        }
+
+                        while have < total {
                             let here = loop {
-                                let bits = self.bit_reader.bits(self.len_table.bits);
+                                let bits = br.bits(lbits);
                                 let here = self.codes_codes[bits as usize];
-                                if here.bits <= self.bit_reader.bits_in_buffer() {
+                                if here.bits <= br.bits_in_buffer() {
                                     break here;
                                 }
 
-                                pull_byte!(self);
+                                local_need!(br.pull_byte());
                             };
 
                             let here_bits = here.bits;
 
                             match here.val {
                                 0..=15 => {
-                                    self.bit_reader.drop_bits(here_bits);
-                                    self.lens[self.have] = here.val;
-                                    self.have += 1;
+                                    br.drop_bits(here_bits);
+                                    self.lens[have] = here.val;
+                                    have += 1;
                                 }
                                 16 => {
-                                    need_bits!(self, usize::from(here_bits) + 2);
-                                    self.bit_reader.drop_bits(here_bits);
-                                    if self.have == 0 {
+                                    local_need!(br.need_bits(usize::from(here_bits) + 2));
+                                    br.drop_bits(here_bits);
+                                    if have == 0 {
+                                        save!();
                                         mode = Mode::Bad;
-                                        break 'label self.bad("invalid bit length repeat\0");
+                                        break 'label self.bad("invalid bit length repeat ");
                                     }
 
-                                    let len = self.lens[self.have - 1];
-                                    let copy = 3 + self.bit_reader.bits(2) as usize;
-                                    self.bit_reader.drop_bits(2);
+                                    let len = self.lens[have - 1];
+                                    let copy = 3 + br.bits(2) as usize;
+                                    br.drop_bits(2);
 
-                                    if self.have + copy > self.nlen + self.ndist {
+                                    if have + copy > total {
+                                        save!();
                                         mode = Mode::Bad;
-                                        break 'label self.bad("invalid bit length repeat\0");
+                                        break 'label self.bad("invalid bit length repeat ");
                                     }
 
-                                    self.lens[self.have..][..copy].fill(len);
-                                    self.have += copy;
+                                    self.lens[have..][..copy].fill(len);
+                                    have += copy;
                                 }
                                 17 => {
-                                    need_bits!(self, usize::from(here_bits) + 3);
-                                    self.bit_reader.drop_bits(here_bits);
-                                    let copy = 3 + self.bit_reader.bits(3) as usize;
-                                    self.bit_reader.drop_bits(3);
+                                    local_need!(br.need_bits(usize::from(here_bits) + 3));
+                                    br.drop_bits(here_bits);
+                                    let copy = 3 + br.bits(3) as usize;
+                                    br.drop_bits(3);
 
-                                    if self.have + copy > self.nlen + self.ndist {
+                                    if have + copy > total {
+                                        save!();
                                         mode = Mode::Bad;
-                                        break 'label self.bad("invalid bit length repeat\0");
+                                        break 'label self.bad("invalid bit length repeat ");
                                     }
 
-                                    self.lens[self.have..][..copy].fill(0);
-                                    self.have += copy;
+                                    self.lens[have..][..copy].fill(0);
+                                    have += copy;
                                 }
                                 18.. => {
-                                    need_bits!(self, usize::from(here_bits) + 7);
-                                    self.bit_reader.drop_bits(here_bits);
-                                    let copy = 11 + self.bit_reader.bits(7) as usize;
-                                    self.bit_reader.drop_bits(7);
+                                    local_need!(br.need_bits(usize::from(here_bits) + 7));
+                                    br.drop_bits(here_bits);
+                                    let copy = 11 + br.bits(7) as usize;
+                                    br.drop_bits(7);
 
-                                    if self.have + copy > self.nlen + self.ndist {
+                                    if have + copy > total {
+                                        save!();
                                         mode = Mode::Bad;
-                                        break 'label self.bad("invalid bit length repeat\0");
+                                        break 'label self.bad("invalid bit length repeat ");
                                     }
 
-                                    self.lens[self.have..][..copy].fill(0);
-                                    self.have += copy;
+                                    self.lens[have..][..copy].fill(0);
+                                    have += copy;
                                 }
                             }
                         }
+
+                        save!();
 
                         // check for end-of-block code (better have one)
                         if self.lens[256] == 0 {
