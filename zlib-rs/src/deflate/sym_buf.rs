@@ -33,16 +33,26 @@ impl<'a> SymBuf<'a> {
     /// Clears the buffer, resetting the filled region to empty.
     ///
     /// The number of initialized bytes is not changed, and the contents of the buffer are not modified.
+    ///
+    /// House delta (rusty_zlib): upstream zeroed the WHOLE buffer here (`lit_bufsize * 3`
+    /// bytes, 48 KiB at the default mem_level) on every block, so that `push_lit` could write
+    /// only the literal byte. Only `[..filled]` is ever read, so `push_lit` now writes its
+    /// zero distance itself and this is O(1). The buffer is zeroed once at allocation.
     #[inline]
     pub fn clear(&mut self) {
-        self.buf.as_mut_slice().fill(0);
         self.filled = 0;
     }
 
     #[inline(always)]
     pub fn push_lit(&mut self, byte: u8) {
-        // NOTE: we rely on the buffer being zeroed here!
-        self.buf.as_mut_slice()[self.filled + 2] = byte;
+        // A literal is stored as distance 0 followed by the byte. One bounds check, as
+        // upstream had: the checked store at `filled + 2` proves the whole slot is in range.
+        let i = self.filled;
+        let buf = self.buf.as_mut_slice();
+        buf[i + 2] = byte;
+        // SAFETY: `filled <= buf.len()` always holds, so `i + 2` cannot have wrapped, and the
+        // store above proved `i + 2 < buf.len()`; bytes `i` and `i + 1` are therefore in bounds.
+        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr().add(i).cast::<[u8; 2]>(), [0, 0]) };
 
         self.filled += 3;
     }
