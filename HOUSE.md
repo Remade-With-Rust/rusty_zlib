@@ -1,20 +1,22 @@
 # rusty_zlib — house delta
 
-Kind: **Fork** (portfolio.md §1). It tracks `trifectatechfoundation/zlib-rs` and keeps the house
-delta small and named. Consumers install it whole-graph with a `[patch]`, so the upstream crate
-names (`zlib-rs`, `libz-rs-sys`) are kept on purpose. Renaming them would stop the patch from
-reaching `flate2`'s `zlib-rs` backend.
+Kind: **Library**, forked from `trifectatechfoundation/zlib-rs` (portfolio.md §1). It is published
+on crates.io as **`rusty_zlib`**, under our own version line, starting at `0.1.0` on upstream
+`v0.6.9`. Code imports it as `use rusty_zlib::…`.
 
-```toml
-[patch.crates-io]
-zlib-rs     = { git = "https://github.com/Remade-With-Rust/rusty_zlib", tag = "vX.Y.Z-house.N" }
-libz-rs-sys = { git = "https://github.com/Remade-With-Rust/rusty_zlib", tag = "vX.Y.Z-house.N" }
-```
+Inside this workspace the dependency key is still `zlib-rs`
+(`zlib-rs = { package = "rusty_zlib", … }`). That keeps upstream's member crates, feature
+references and `zlib_rs::` paths unchanged, so rebasing onto a new upstream release stays cheap.
+The crate directory is still `zlib-rs/` for the same reason.
+
+`libz-rs-sys`, the pure-Rust crate that exports the zlib C ABI, is `publish = false`. We do not
+put a second C-ABI crate on crates.io under upstream's name. If we need one, it gets a house
+name first.
 
 ## Branches and remotes
 
-- `upstream`: trifectatechfoundation/zlib-rs. `main` mirrors it.
-- `house`: our branch. It rebases onto each upstream release tag.
+- `origin`: Remade-With-Rust/rusty_zlib. Its `main` is our line.
+- `upstream`: trifectatechfoundation/zlib-rs. Rebase onto its release tags.
 
 ## Delta (every change vs upstream, newest last)
 
@@ -24,19 +26,21 @@ libz-rs-sys = { git = "https://github.com/Remade-With-Rust/rusty_zlib", tag = "v
 | 2 | `NOTICE`, `HOUSE.md` | G10: forks keep upstream's licence and add a NOTICE |
 | 3 | `bench/`: housebench plus the `abba.ps1` pinned A/B driver | one timing harness that every speed claim goes through |
 | 4 | `compare256_quick_slice`: inline 8-byte prefix check on non-aarch64 | L1 −4.13% instructions, byte-identical; clock not yet confirmed |
+| 5 | Renamed to `rusty_zlib` 0.1.0; `libz-rs-sys` unpublished; README header; upstream's `bench.yml` dropped (it uses their infra and secrets); `portfolio-check.yml` added | publish under our name (G1); shared CI (G8) |
 
-## Gates (portfolio.md §2), Fork kind
+## Gates (portfolio.md §2), Library kind
 
 | Gate | Status | Note |
 |---|---|---|
-| G2 no C | pass for shipped crates | `libz-rs-sys` is pure Rust that *exports* the C ABI, not a C binding. `test-libz-rs-sys` depends on `libz-sys` (zlib-ng, C) **as the conformance oracle only**. It is a test crate and is never shipped. |
+| G1 name | `rusty_zlib`, repository = Remade-With-Rust/rusty_zlib | |
+| G2 no C | pass for the shipped crate | `test-libz-rs-sys` depends on `libz-sys` (zlib-ng, C) **as the conformance oracle only**. It is a test crate and is never published. |
 | G3 targets | pass | host; `wasm32-unknown-unknown`; `riscv32imc-unknown-none-elf` with `--no-default-features` |
 | G10 licence | pass | the Zlib licence is kept as upstream ships it, plus NOTICE |
-| Tests | pass | `zlib-rs` 92/92; `test-libz-rs-sys` 280/280 against the C oracle |
+| Tests | pass | `rusty_zlib` 92/92; `test-libz-rs-sys` 280/280 against the C oracle |
 
 ## Optimisation rules
 
-The output must stay byte-identical to upstream at every level, strategy and window size. The
-oracle is the `test-libz-rs-sys` suite plus a byte-compare of compressed output against
-upstream `v0.6.9`. A change that is not measurably faster under the codec-measurement bar is
-reverted.
+Compressed output stays **byte-identical to upstream** at every level, strategy and window size.
+The oracle is `test-libz-rs-sys` plus a byte-compare (out_len + FNV) of housebench output against
+the baseline arm. Each brick is its own commit, with its counter and its clock in the message. A
+brick that does not reduce work is reverted.

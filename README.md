@@ -1,7 +1,30 @@
-![checks](https://github.com/trifectatechfoundation/zlib-rs/actions/workflows/checks.yaml/badge.svg?branch=main)
-[![codecov](https://codecov.io/gh/trifectatechfoundation/zlib-rs/graph/badge.svg?token=KZLDE24YVL)](https://codecov.io/gh/trifectatechfoundation/zlib-rs)
-[![Crates.io](https://img.shields.io/crates/v/libz-rs-sys.svg)](https://crates.io/crates/libz-rs-sys)
+[![CI](https://github.com/Remade-With-Rust/rusty_zlib/actions/workflows/checks.yaml/badge.svg?branch=main)](https://github.com/Remade-With-Rust/rusty_zlib/actions/workflows/checks.yaml)
+[![Crates.io](https://img.shields.io/crates/v/rusty_zlib.svg)](https://crates.io/crates/rusty_zlib)
 
+# rusty_zlib
+
+**rusty_zlib** is the [Remade-With-Rust](https://github.com/Remade-With-Rust) fork of
+[zlib-rs](https://github.com/trifectatechfoundation/zlib-rs) by the Trifecta Tech Foundation.
+It is pure Rust with no C in the shipped build, and it runs on `wasm32` and `no_std`.
+Compressed output is **byte-identical to upstream at every level**. Each speed change is gated
+on that and measured before it lands.
+
+```toml
+[dependencies]
+rusty_zlib = "0.1"
+```
+
+```rust
+use rusty_zlib::{compress_bound, compress_slice, DeflateConfig, ReturnCode};
+```
+
+- What we changed on top of upstream, and why: [HOUSE.md](HOUSE.md)
+- Credit and licence: [NOTICE](NOTICE). The upstream zlib licence is kept unchanged.
+
+Everything below this line is upstream's README, kept for reference. Its performance figures
+are upstream's measurements of upstream's code, not claims made by this fork.
+
+---
 
 # zlib-rs: a safer zlib
 

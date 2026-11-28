@@ -7,7 +7,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-publish.workspace = true
+publish = false # house: the C-ABI crate is not published by the fork (yet)
 rust-version.workspace = true
 
 [lints.rust]

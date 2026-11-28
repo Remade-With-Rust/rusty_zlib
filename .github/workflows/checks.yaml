@@ -39,7 +39,7 @@ jobs:
       CC_wasm32_wasip1: /tmp/wasi-sdk-24.0-x86_64-linux/bin/clang
       CXX_wasm32_wasip1: /tmp/wasi-sdk-24.0-x86_64-linux/bin/clang++
       AR_wasm32_wasip1: /tmp/wasi-sdk-24.0-x86_64-linux/bin/llvm-ar
-      CARGO_TARGET_WASM32_WASIP1_RUNNER: "wasmtime --dir /home/runner/work/zlib-rs/zlib-rs/test-libz-rs-sys --dir /tmp/"
+      CARGO_TARGET_WASM32_WASIP1_RUNNER: "wasmtime --dir /home/runner/work/rusty_zlib/rusty_zlib/test-libz-rs-sys --dir /tmp/"
       CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS: "-Ctarget-feature=+simd128"
       BINDGEN_EXTRA_CLANG_ARGS_wasm32_wasip1: "--sysroot=/tmp/wasi-sdk-24.0-x86_64-linux/share/wasi-sysroot"
       RUSTFLAGS: ${{ matrix.rust == 'nightly' && matrix.target == 'x86_64-unknown-linux-gnu' && '-Zsanitizer=address' || '' }}
@@ -98,7 +98,7 @@ jobs:
 
           - target: "wasm32-wasip1"
             os: ubuntu-latest
-            flags: "-p zlib-rs -p libz-rs-sys -p test-libz-rs-sys"
+            flags: "-p rusty_zlib -p libz-rs-sys -p test-libz-rs-sys"
             codecov: false
 
           - target: "x86_64-apple-darwin"
@@ -182,7 +182,7 @@ jobs:
       - name: check all-features and no-default-features.
         if: matrix.rust == 'stable' && matrix.target == 'x86_64-unknown-linux-gnu'
         run: |
-          cargo test -p zlib-rs --target ${{matrix.target}} ${{ matrix.flags }} --all-features --no-run
+          cargo test -p rusty_zlib --target ${{matrix.target}} ${{ matrix.flags }} --all-features --no-run
           cargo test --target ${{matrix.target}} ${{ matrix.flags }} --no-default-features --features=rust-allocator --no-run
 
       - name: Upload coverage to Codecov
@@ -276,7 +276,7 @@ jobs:
 
       # Don't check the test crate (it would need a linker etc. to run build.rs).
       - name: Cargo check
-        run: cargo check --target ${{ matrix.target }} -p zlib-rs -p libz-rs-sys
+        run: cargo check --target ${{ matrix.target }} -p rusty_zlib -p libz-rs-sys
 
   fuzz:
     name: Smoke-test fuzzing targets
@@ -628,7 +628,7 @@ jobs:
         with:
           tool: cargo-nextest
       - name: Test with miri
-        run: "cargo +nightly miri nextest run -p zlib-rs --target ${{ matrix.target }}"
+        run: "cargo +nightly miri nextest run -p rusty_zlib --target ${{ matrix.target }}"
 
   miri-libz-rs-sys:
     name: "Miri (libz-rs-sys)"
@@ -698,19 +698,19 @@ jobs:
         with:
           tool: cargo-nextest
       - name: Test avx512 crc32 implementation
-        run: "cargo +nightly miri nextest run -j4 -p zlib-rs --target ${{ matrix.target }} --features=vpclmulqdq crc32::"
+        run: "cargo +nightly miri nextest run -j4 -p rusty_zlib --target ${{ matrix.target }} --features=vpclmulqdq crc32::"
         env:
           RUSTFLAGS: "-Ctarget-feature=+vpclmulqdq,+avx512f"
       - name: Test avx512 adler32 implementation
-        run: "cargo +nightly miri nextest run -j4 -p zlib-rs --target ${{ matrix.target }} --features=avx512 adler32::avx512::test"
+        run: "cargo +nightly miri nextest run -j4 -p rusty_zlib --target ${{ matrix.target }} --features=avx512 adler32::avx512::test"
         env:
           RUSTFLAGS: "-Ctarget-feature=+avx2,+bmi2,+bmi1,+avx512f,+avx512bw"
       - name: Test avx512 vnni adler32 implementation
-        run: "cargo +nightly miri nextest run -j4 -p zlib-rs --target ${{ matrix.target }} --features=avx512 adler32::"
+        run: "cargo +nightly miri nextest run -j4 -p rusty_zlib --target ${{ matrix.target }} --features=avx512 adler32::"
         env:
           RUSTFLAGS: "-Ctarget-feature=+avx2,+bmi2,+bmi1,+avx512f,+avx512bw,+avx512vnni"
       - name: Test avx512 compare256 implementation
-        run: "cargo +nightly miri nextest run -j4 -p zlib-rs --target ${{ matrix.target }} --features=avx512 compare256"
+        run: "cargo +nightly miri nextest run -j4 -p rusty_zlib --target ${{ matrix.target }} --features=avx512 compare256"
         env:
           RUSTFLAGS: "-Ctarget-feature=+avx512vl,+avx512bw"
 

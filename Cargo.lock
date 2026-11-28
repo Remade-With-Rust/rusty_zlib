@@ -124,7 +124,7 @@ name = "libz-rs-sys"
 version = "0.6.9"
 dependencies = [
  "libc",
- "zlib-rs",
+ "rusty_zlib",
 ]
 
 [[package]]
@@ -232,6 +232,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty_zlib"
+version = "0.1.0"
+dependencies = [
+ "arbitrary",
+ "crc32fast",
+ "memoffset",
+ "quickcheck",
+]
+
+[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -270,8 +280,8 @@ dependencies = [
  "libz-rs-sys",
  "libz-sys",
  "quickcheck",
+ "rusty_zlib",
  "tempfile",
- "zlib-rs",
 ]
 
 [[package]]
@@ -381,14 +391,4 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6f42320e61fe2cfd34354ecb597f86f413484a798ba44a8ca1165c58d42da6c1"
 dependencies = [
  "bitflags",
-]
-
-[[package]]
-name = "zlib-rs"
-version = "0.6.9"
-dependencies = [
- "arbitrary",
- "crc32fast",
- "memoffset",
- "quickcheck",
 ]

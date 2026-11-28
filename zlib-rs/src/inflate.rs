@@ -162,7 +162,7 @@ const MAX_DIST_EXTRA_BITS: u8 = 13; // maximum number of extra distance bits
 /// # Example
 ///
 /// ```
-/// # use zlib_rs::*;
+/// # use rusty_zlib::*;
 /// # fn foo(compressed: &[u8]) {
 /// let mut buffer = [0u8; 1024];
 /// let (decompressed, rc) = decompress_slice(&mut buffer, compressed, InflateConfig::default());

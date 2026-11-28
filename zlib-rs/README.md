@@ -7,9 +7,9 @@ For a [zlib](https://www.zlib.net/manual.html) -compatible rust api of this crat
 ## Example
 
 ```rust
-use zlib_rs::ReturnCode;
-use zlib_rs::{DeflateConfig, compress_bound, compress_slice};
-use zlib_rs::{InflateConfig, decompress_slice};
+use rusty_zlib::ReturnCode;
+use rusty_zlib::{DeflateConfig, compress_bound, compress_slice};
+use rusty_zlib::{InflateConfig, decompress_slice};
 
 let input = b"Hello World";
 

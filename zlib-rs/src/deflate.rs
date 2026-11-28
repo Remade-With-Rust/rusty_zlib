@@ -2836,7 +2836,7 @@ pub(crate) fn flush_pending(stream: &mut DeflateStream) {
 /// # Example
 ///
 /// ```
-/// # use zlib_rs::*;
+/// # use rusty_zlib::*;
 /// # fn foo(input: &[u8]) {
 /// let mut buf = vec![0u8; compress_bound(input.len())];
 /// let (compressed, rc) = compress_slice(&mut buf, input, DeflateConfig::default());
@@ -2961,7 +2961,7 @@ pub fn compress_with_flush<'a>(
 /// # Example
 ///
 /// ```
-/// # use zlib_rs::*;
+/// # use rusty_zlib::*;
 ///
 /// assert_eq!(compress_bound(1024), 1161);
 /// assert_eq!(compress_bound(4096), 4617);

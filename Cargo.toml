@@ -17,8 +17,8 @@ resolver = "2"
 version = "0.6.9"
 edition = "2021"
 license = "Zlib"
-repository = "https://github.com/trifectatechfoundation/zlib-rs"
-homepage = "https://github.com/trifectatechfoundation/zlib-rs"
+repository = "https://github.com/Remade-With-Rust/rusty_zlib"
+homepage = "https://github.com/Remade-With-Rust/rusty_zlib"
 readme = "./README.md"
 description = "A memory-safe zlib implementation written in rust"
 publish = true
@@ -36,4 +36,4 @@ arbitrary = { version = "1.0" }
 quickcheck = { version = "1.0.3", default-features = false, features = [] }
 
 libz-rs-sys = { version = "0.6.9", path = "./libz-rs-sys", default-features = false }
-zlib-rs = { version = "0.6.9", path = "./zlib-rs", default-features = false }
+zlib-rs = { package = "rusty_zlib", version = "0.1.0", path = "./zlib-rs", default-features = false }

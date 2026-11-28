@@ -1,8 +1,11 @@
 [package]
-name = "zlib-rs"
+name = "rusty_zlib"
 readme = "README.md"
-description.workspace = true
-version.workspace = true
+description = "Remade-With-Rust fork of zlib-rs: a memory-safe, pure-Rust zlib (deflate/inflate, zlib and gzip), measured and tuned for the MATA stack"
+keywords = ["zlib", "deflate", "inflate", "compression", "gzip"]
+categories = ["compression", "no-std"]
+authors = ["Mata Network <https://www.mata.network>", "Trifecta Tech Foundation and zlib-rs contributors"]
+version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

@@ -9,7 +9,7 @@ publish = false
 [workspace]
 
 [dependencies]
-zlib-rs = { path = "../../zlib-rs" }
+zlib-rs = { package = "rusty_zlib", path = "../../zlib-rs" }
 
 [profile.release]
 debug = true
