@@ -1941,6 +1941,10 @@ unsafe fn inflate_fast_help_impl<const FEATURES: usize>(state: &mut State, _star
     // `writer.remaining() >= INFLATE_FAST_MIN_LEFT` <=> `writer.len() <= out_limit`; the
     // subtraction cannot underflow because of the precondition just asserted.
     let out_limit = writer.capacity() - INFLATE_FAST_MIN_LEFT;
+    // Likewise `bit_reader.bytes_remaining() >= INFLATE_FAST_MIN_HAVE` <=>
+    // `ptr <= end - INFLATE_FAST_MIN_HAVE`; no underflow because on entry
+    // `end - ptr >= INFLATE_FAST_MIN_HAVE` (precondition, asserted above).
+    let in_limit = bit_reader.end_addr() - INFLATE_FAST_MIN_HAVE;
 
     let lcode = state.len_table_ref();
     let dcode = state.dist_table_ref();
@@ -2187,9 +2191,8 @@ unsafe fn inflate_fast_help_impl<const FEATURES: usize>(state: &mut State, _star
         // has INFLATE_FAST_MIN_LEFT bytes of room. Not counting the bytes buffered in the bit
         // reader makes this slightly stricter than necessary, which only hands up to 7 more
         // input bytes to the slow path (the same test the callers use to enter the fast path);
-        // in exchange the per-iteration test is one subtract and one compare. The output test
-        // compares `filled` against a limit computed once.
-        if bit_reader.bytes_remaining() >= INFLATE_FAST_MIN_HAVE && writer.len() <= out_limit {
+        // in exchange each half of the test is one compare against a limit computed once.
+        if bit_reader.ptr_addr() <= in_limit && writer.len() <= out_limit {
             continue;
         }
 

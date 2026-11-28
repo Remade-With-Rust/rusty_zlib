@@ -75,6 +75,18 @@ impl<'a> BitReader<'a> {
         self.bit_buffer
     }
 
+    /// Address of the next unread byte of the input slice.
+    #[inline(always)]
+    pub fn ptr_addr(&self) -> usize {
+        self.ptr as usize
+    }
+
+    /// Address one past the last byte of the input slice.
+    #[inline(always)]
+    pub fn end_addr(&self) -> usize {
+        self.end as usize
+    }
+
     #[inline(always)]
     pub fn bytes_remaining(&self) -> usize {
         self.end as usize - self.ptr as usize
