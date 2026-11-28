@@ -133,8 +133,12 @@ impl RollHashCalc {
 
         let head = state.head.as_slice()[hm];
         if head != string as u16 {
-            let w_mask = state.w_mask();
-            state.prev.as_mut_slice()[string & w_mask] = head;
+            // `prev` holds exactly `w_size` entries, so `len - 1` is `w_mask`.
+            let prev = state.prev.as_mut_slice();
+            let w_mask = prev.len().wrapping_sub(1);
+            if let Some(p) = prev.get_mut(string & w_mask) {
+                *p = head;
+            }
             state.head.as_mut_slice()[hm] = string as u16;
         }
 
@@ -144,20 +148,29 @@ impl RollHashCalc {
     pub fn insert_string(state: &mut State, string: usize, count: usize) {
         let slice = &state.window.filled()[string + Self::HASH_CALC_OFFSET..][..count];
 
-        let w_mask = state.w_mask();
+        // `prev` holds exactly `w_size` entries, so `len - 1` is `w_mask`; masking the
+        // full-width position (rather than the u16 `idx`) keeps `& (len - 1) < len` visible to
+        // LLVM, and is the same index since `w_mask < 2^15`.
+        let head = state.head.as_mut_slice();
+        let prev = state.prev.as_mut_slice();
+        let w_mask = prev.len().wrapping_sub(1);
+        let mut ins_h = state.ins_h;
         for (i, val) in slice.iter().copied().enumerate() {
             let idx = string as u16 + i as u16;
 
-            state.ins_h = Self::hash_calc(state.ins_h, val as u32);
-            state.ins_h &= Self::HASH_CALC_MASK;
-            let hm = state.ins_h as usize;
+            ins_h = Self::hash_calc(ins_h, val as u32);
+            ins_h &= Self::HASH_CALC_MASK;
+            let hm = ins_h as usize;
 
-            let head = state.head.as_slice()[hm];
-            if head != idx {
-                state.prev.as_mut_slice()[idx as usize & w_mask] = head;
-                state.head.as_mut_slice()[hm] = idx;
+            let h = head[hm];
+            if h != idx {
+                if let Some(p) = prev.get_mut((string + i) & w_mask) {
+                    *p = h;
+                }
+                head[hm] = idx;
             }
         }
+        state.ins_h = ins_h;
     }
 }
 
