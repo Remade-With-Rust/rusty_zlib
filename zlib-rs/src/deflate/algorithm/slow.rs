@@ -1,10 +1,11 @@
 #![forbid(unsafe_code)]
 
 use super::flush_block;
+use crate::deflate::compare256::first_chunk;
 use crate::{
     deflate::{
-        fill_window, flush_block_only, BlockState, DeflateStream, Strategy, MIN_LOOKAHEAD,
-        STD_MIN_MATCH, WANT_MIN_MATCH,
+        fill_window, flush_block_only, BlockState, DeflateStream, Strategy, H3_BITS, H3_MAX_DIST,
+        H3_SIZE, MIN_LOOKAHEAD, STD_MIN_MATCH, WANT_MIN_MATCH,
     },
     DeflateFlush,
 };
@@ -16,6 +17,12 @@ pub fn deflate_slow(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSta
     let mut match_len;
 
     let use_longest_match_slow = stream.state.max_chain_length > 1024;
+
+    // House delta: dense levels also look for 3-byte matches (see `h3_probe`).
+    let use_h3 = stream.state.config().hash3 && stream.state.strategy == Strategy::Default;
+    if use_h3 {
+        stream.state.init_h3();
+    }
     let max_dist = stream.state.max_dist();
 
     let mut match_available = stream.state.match_available;
@@ -76,6 +83,15 @@ pub fn deflate_slow(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSta
             }
         }
 
+        if use_h3 && state.lookahead >= WANT_MIN_MATCH {
+            if let Some(cand) = h3_probe(state) {
+                if match_len < STD_MIN_MATCH && (state.prev_length as usize) < STD_MIN_MATCH {
+                    match_len = STD_MIN_MATCH;
+                    state.match_start = cand as u16;
+                }
+            }
+        }
+
         // If there was a match at the previous step and the current
         // match is not better, output the previous match:
         if state.prev_length as usize >= STD_MIN_MATCH && match_len <= state.prev_length as usize {
@@ -101,6 +117,9 @@ pub fn deflate_slow(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSta
             if max_insert > state.strstart {
                 let insert_cnt = Ord::min(mov_fwd, max_insert - state.strstart);
                 state.insert_string(state.strstart + 1, insert_cnt);
+                if use_h3 {
+                    h3_insert_run(state, state.strstart + 1, insert_cnt);
+                }
             }
             state.prev_length = 0;
             state.match_available = false;
@@ -159,4 +178,49 @@ pub fn deflate_slow(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSta
     }
 
     BlockState::BlockDone
+}
+
+/// House delta (rusty_zlib): the dense levels' 3-byte match table.
+///
+/// zlib-ng's hash chains are keyed on 4 bytes, so they never offer a match of length 3, and text
+/// is full of them. This table maps a hash of the 3 bytes at a position to the most recent
+/// position with that hash. It is consulted only when the chain found nothing of length 4 or more.
+/// The candidate is verified byte by byte, and only accepted within `H3_MAX_DIST`, past which a
+/// 3-byte match costs more than 3 literals.
+#[inline(always)]
+fn h3_index(b: &[u8; 3]) -> usize {
+    let v = u32::from(b[0]) | u32::from(b[1]) << 8 | u32::from(b[2]) << 16;
+    (v.wrapping_mul(0x9E37_79B1) >> (32 - H3_BITS)) as usize
+}
+
+/// Record `strstart` and return the previous position with the same 3-byte hash, if it is a
+/// real 3-byte match within reach.
+#[inline(always)]
+fn h3_probe(state: &mut crate::deflate::State) -> Option<usize> {
+    let p = state.strstart;
+    let window = state.window.filled();
+    let cur: &[u8; 3] = first_chunk(&window[p..])?;
+    let table = state.h3.as_mut()?.as_mut_slice();
+    let slot = &mut table[h3_index(cur) & (H3_SIZE - 1)];
+    let cand = usize::from(*slot);
+    *slot = p as u16;
+    let reach = Ord::min(H3_MAX_DIST, state.max_dist());
+    if cand != 0 && cand < p && p - cand <= reach && window[cand..cand + 3] == cur[..] {
+        Some(cand)
+    } else {
+        None
+    }
+}
+
+/// Record the positions `start..start + count` (the body of an emitted match).
+#[inline(always)]
+fn h3_insert_run(state: &mut crate::deflate::State, start: usize, count: usize) {
+    let window = state.window.filled();
+    let Some(h3) = state.h3.as_mut() else { return };
+    let table = h3.as_mut_slice();
+    for q in start..start + count {
+        if let Some(b) = first_chunk::<u8, 3>(&window[q..]) {
+            table[h3_index(b) & (H3_SIZE - 1)] = q as u16;
+        }
+    }
 }

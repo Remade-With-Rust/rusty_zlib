@@ -449,10 +449,28 @@ impl Deflate {
         ret
     }
 
+    /// Choose this stream's level table (house delta, rusty_zlib). Must be called before any
+    /// input has been compressed: returns `Err(DeflateError::StreamError)` and changes nothing
+    /// afterwards. [`LevelTable::Dense`](crate::LevelTable) gives smaller output; see its docs.
+    pub fn set_level_table(&mut self, table: crate::LevelTable) -> Result<(), DeflateError> {
+        if crate::deflate::set_level_table(self.stream(), table) {
+            Ok(())
+        } else {
+            Err(DeflateError::StreamError)
+        }
+    }
+
     /// Compress `input`, appending the output to `output` (house delta, rusty_zlib).
     ///
     /// Writes into the vector's spare capacity and extends its length by the bytes produced. It
     /// never reallocates. The semantics match flate2's `Compress::compress_vec`.
+    ///
+    /// **Reproducible bytes:** as in zlib-ng, the compressed bytes can depend on how much output
+    /// space each call gets, not only on the input and the flush sequence. The output stays valid
+    /// either way. To reproduce another writer's bytes exactly (content hashes, golden files),
+    /// use its call pattern too. flate2's `write::ZlibEncoder` gives each call a 32 KiB buffer
+    /// and drains it between calls; one `Finish` call into a `compress_bound`-sized buffer can
+    /// differ on large inputs.
     #[cfg(any(feature = "rust-allocator", feature = "c-allocator"))]
     pub fn compress_vec(
         &mut self,
@@ -528,6 +546,7 @@ impl Drop for Deflate {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::Strategy;
 
     #[test]
     fn send_sync() {
@@ -627,6 +646,159 @@ mod test {
             Status::StreamEnd
         );
         assert_eq!(out, INPUT);
+    }
+
+    /// Text-like and binary-like bytes, so both hash variants see their hard cases.
+    fn mixed_data(n: usize) -> Vec<u8> {
+        let words: [&[u8]; 8] = [
+            b"the ",
+            b"quick ",
+            b"brown ",
+            b"fox ",
+            b"jumps ",
+            b"over ",
+            b"a ",
+            b"lazy dog. ",
+        ];
+        let mut v = Vec::with_capacity(n);
+        let mut x = 0x9E3779B97F4A7C15u64;
+        while v.len() < n {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            if (x >> 60) < 11 {
+                v.extend_from_slice(words[(x % 8) as usize]);
+            } else {
+                for _ in 0..(x % 40) {
+                    v.push((x >> 8) as u8 ^ v.len() as u8);
+                }
+            }
+        }
+        v.truncate(n);
+        v
+    }
+
+    fn inflate_all(z: &[u8], wbits: i32, expect: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(expect + 1);
+        let mut inf = if wbits < 0 {
+            Inflate::new(false, (-wbits) as u8)
+        } else {
+            Inflate::new(true, wbits as u8)
+        };
+        let st = inf
+            .decompress_vec(z, &mut out, InflateFlush::Finish)
+            .unwrap();
+        assert_eq!(st, Status::StreamEnd);
+        out
+    }
+
+    #[test]
+    fn dense_round_trips_every_level_strategy_and_flush() {
+        let data = mixed_data(150_000);
+        let strategies = [
+            Strategy::Default,
+            Strategy::Filtered,
+            Strategy::HuffmanOnly,
+            Strategy::Rle,
+            Strategy::Fixed,
+        ];
+        let mut x = 12345u64;
+        for level in 0..=9 {
+            for &strategy in &strategies {
+                for wbits in [15, -15, 9] {
+                    let cfg = DeflateConfig {
+                        level,
+                        window_bits: wbits,
+                        strategy,
+                        ..DeflateConfig::default()
+                    };
+                    let mut d = Deflate::new_with_config(cfg);
+                    d.set_level_table(crate::LevelTable::Dense).unwrap();
+                    let mut z = Vec::new();
+                    let mut pos = 0;
+                    while pos < data.len() {
+                        x ^= x << 13;
+                        x ^= x >> 7;
+                        x ^= x << 17;
+                        let end = (pos + 1 + (x % 40_000) as usize).min(data.len());
+                        let flush = match x % 4 {
+                            0 => DeflateFlush::SyncFlush,
+                            1 => DeflateFlush::FullFlush,
+                            2 => DeflateFlush::PartialFlush,
+                            _ => DeflateFlush::NoFlush,
+                        };
+                        loop {
+                            z.reserve(97); // small output steps exercise the resume paths
+                            let bi = d.total_in() as usize;
+                            d.compress_vec(&data[pos..end], &mut z, flush).unwrap();
+                            pos += d.total_in() as usize - bi;
+                            if pos == end && z.capacity() > z.len() {
+                                break;
+                            }
+                        }
+                    }
+                    loop {
+                        z.reserve(4096);
+                        if d.compress_vec(&[], &mut z, DeflateFlush::Finish).unwrap()
+                            == Status::StreamEnd
+                        {
+                            break;
+                        }
+                    }
+                    let back = inflate_all(&z, wbits, data.len());
+                    assert!(
+                        back == data,
+                        "dense round trip failed: level {level} {strategy:?} wbits {wbits}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dense_level_one_is_in_effect_and_smaller() {
+        let data = mixed_data(200_000);
+        let mut sizes = [0usize; 2];
+        for (i, table) in [crate::LevelTable::ZlibNg, crate::LevelTable::Dense]
+            .into_iter()
+            .enumerate()
+        {
+            let mut d = Deflate::new(1, true, 15);
+            d.set_level_table(table).unwrap();
+            let mut z = Vec::with_capacity(crate::compress_bound(data.len()));
+            assert_eq!(
+                d.compress_vec(&data, &mut z, DeflateFlush::Finish).unwrap(),
+                Status::StreamEnd
+            );
+            assert!(inflate_all(&z, 15, data.len()) == data);
+            sizes[i] = z.len();
+        }
+        assert!(
+            sizes[1] < sizes[0],
+            "dense L1 {} should be smaller than zlib-ng L1 {}",
+            sizes[1],
+            sizes[0]
+        );
+    }
+
+    #[test]
+    fn level_table_is_fixed_once_input_is_consumed() {
+        let mut d = Deflate::new(6, true, 15);
+        let mut z = Vec::with_capacity(1024);
+        d.compress_vec(INPUT, &mut z, DeflateFlush::NoFlush)
+            .unwrap();
+        assert_eq!(
+            d.set_level_table(crate::LevelTable::Dense),
+            Err(DeflateError::StreamError)
+        );
+        assert_eq!(
+            crate::default_level_table(),
+            if cfg!(feature = "dense-levels") {
+                crate::LevelTable::Dense
+            } else {
+                crate::LevelTable::ZlibNg
+            }
+        );
     }
 
     const INPUT: &[u8] = b"scatter scatter scatter, gather gather gather, scatter gather";

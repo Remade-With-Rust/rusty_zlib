@@ -11,7 +11,7 @@ use crate::{
 };
 
 use self::{
-    algorithm::CONFIGURATION_TABLE,
+    algorithm::{Config, CONFIGURATION_TABLE, DENSE_TABLE},
     hash_calc::{HashCalcVariant, RollHashCalc, StandardHashCalc},
     pending::Pending,
     sym_buf::SymBuf,
@@ -375,6 +375,7 @@ pub fn init(stream: &mut z_stream, config: DeflateConfig) -> ReturnCode {
 
         //
         level: level as i8, // set to zero again for testing?
+        level_table: default_level_table(),
         strategy,
 
         // these fields are not set explicitly at this point
@@ -413,6 +414,9 @@ pub fn init(stream: &mut z_stream, config: DeflateConfig) -> ReturnCode {
 
         allocation_start,
         total_allocation_size: allocs.total_size,
+        // SAFETY: `h3_pos` is inside the allocation and aligned (see DeflateAllocOffsets).
+        h3_region: unsafe { NonNull::new_unchecked(buf.add(allocs.h3_pos).cast::<Pos>()) },
+        h3: None,
 
         // just provide a valid default; gets set properly later
         hash_calc_variant: HashCalcVariant::Standard,
@@ -457,14 +461,14 @@ pub fn params(stream: &mut DeflateStream, level: i32, strategy: Strategy) -> Ret
 
     let level = level as i8;
 
-    let func = CONFIGURATION_TABLE[stream.state.level as usize].func;
+    let func = stream.state.config().func;
 
     let state = &mut stream.state;
 
     // FIXME: use fn_addr_eq when it's available in our MSRV. The comparison returning false here
     // is not functionally incorrect, but would be inconsistent with zlib-ng.
     #[allow(unpredictable_function_pointer_comparisons)]
-    if (strategy != state.strategy || func != CONFIGURATION_TABLE[level as usize].func)
+    if (strategy != state.strategy || func != state.level_table.table()[level as usize].func)
         && state.last_flush != -2
     {
         // Flush the last buffer.
@@ -672,6 +676,7 @@ pub fn copy<'a>(
         wrap: source_state.wrap,
         strategy: source_state.strategy,
         level: source_state.level,
+        level_table: source_state.level_table,
         good_match: source_state.good_match,
         nice_match: source_state.nice_match,
         l_desc: source_state.l_desc.clone(),
@@ -705,6 +710,14 @@ pub fn copy<'a>(
         gzindex: source_state.gzindex,
         allocation_start,
         total_allocation_size: allocs.total_size,
+        // SAFETY: `h3_pos` is inside the new allocation; the table is copied only when the source
+        // had initialised it, so the copy's `h3` is `Some` exactly when its region is initialised.
+        h3_region: unsafe { NonNull::new_unchecked(buf.add(allocs.h3_pos).cast::<Pos>()) },
+        h3: source_state.h3.as_ref().map(|src| unsafe {
+            let dst = buf.add(allocs.h3_pos).cast::<Pos>();
+            dst.copy_from_nonoverlapping(src.as_ptr(), H3_SIZE);
+            WeakSliceMut::from_raw_parts_mut(dst, H3_SIZE)
+        }),
         _cache_line_0: (),
         _cache_line_1: (),
         _cache_line_2: (),
@@ -821,13 +834,80 @@ fn lm_init(state: &mut State, head: HeadState) {
 }
 
 fn lm_set_level(state: &mut State, level: i8) {
-    state.max_lazy_match = CONFIGURATION_TABLE[level as usize].max_lazy;
-    state.good_match = CONFIGURATION_TABLE[level as usize].good_length;
-    state.nice_match = CONFIGURATION_TABLE[level as usize].nice_length;
-    state.max_chain_length = CONFIGURATION_TABLE[level as usize].max_chain;
+    let config = &state.level_table.table()[level as usize];
+    state.max_lazy_match = config.max_lazy;
+    state.good_match = config.good_length;
+    state.nice_match = config.nice_length;
+    state.max_chain_length = config.max_chain;
 
-    state.hash_calc_variant = HashCalcVariant::for_max_chain_length(state.max_chain_length);
+    state.hash_calc_variant = if config.force_roll {
+        HashCalcVariant::Roll
+    } else {
+        HashCalcVariant::for_max_chain_length(state.max_chain_length)
+    };
     state.level = level;
+}
+
+/// Which level table a deflate stream uses (house delta, rusty_zlib).
+///
+/// - [`LevelTable::ZlibNg`], the default, is upstream's table. Output is byte-identical to
+///   zlib-ng and zlib-rs.
+/// - [`LevelTable::Dense`] trades a little speed for smaller output. At each level it aims for
+///   miniz_oxide's size or less while staying faster than miniz_oxide at that level. Its output
+///   is NOT zlib-ng-identical, and may change between minor releases.
+///
+/// Set the process-wide default with [`set_default_level_table`] (or the `dense-levels`
+/// feature), or one stream's table with [`crate::Deflate::set_level_table`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum LevelTable {
+    ZlibNg = 0,
+    Dense = 1,
+}
+
+impl LevelTable {
+    pub(crate) fn table(self) -> &'static [Config; 10] {
+        match self {
+            LevelTable::ZlibNg => &CONFIGURATION_TABLE,
+            LevelTable::Dense => &DENSE_TABLE,
+        }
+    }
+}
+
+static DEFAULT_LEVEL_TABLE: core::sync::atomic::AtomicU8 =
+    core::sync::atomic::AtomicU8::new(if cfg!(feature = "dense-levels") {
+        LevelTable::Dense as u8
+    } else {
+        LevelTable::ZlibNg as u8
+    });
+
+/// Set the level table that newly initialised deflate streams use, process-wide.
+///
+/// This reaches every deflate stream created afterwards, including those made through flate2
+/// and the zlib C API (`libz-rs-sys`). Streams that already exist keep their table. Call it once
+/// at startup: it is a binary's decision, never a library's.
+pub fn set_default_level_table(table: LevelTable) {
+    DEFAULT_LEVEL_TABLE.store(table as u8, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// The level table that newly initialised deflate streams use.
+pub fn default_level_table() -> LevelTable {
+    match DEFAULT_LEVEL_TABLE.load(core::sync::atomic::Ordering::Relaxed) {
+        1 => LevelTable::Dense,
+        _ => LevelTable::ZlibNg,
+    }
+}
+
+/// Switch one stream to `table` before it has consumed any input. Returns false (and changes
+/// nothing) once compression has started.
+pub(crate) fn set_level_table(stream: &mut DeflateStream, table: LevelTable) -> bool {
+    if stream.total_in != 0 || stream.state.strstart != 0 || stream.state.lookahead != 0 {
+        return false;
+    }
+    stream.state.level_table = table;
+    let level = stream.state.level;
+    lm_set_level(&mut stream.state, level);
+    true
 }
 
 pub fn tune(
@@ -1390,6 +1470,16 @@ pub(crate) struct State<'a> {
     /// Total size of the allocation in bytes.
     total_allocation_size: usize,
 
+    /// House delta: the dense levels' 3-byte match table: `H3_SIZE` window positions keyed by a
+    /// hash of 3 bytes, consulted only when the 4-byte hash chain finds nothing. `h3_region` is its
+    /// (uninitialised) place in the allocation; `h3` is `Some` once it has been zeroed.
+    h3_region: NonNull<Pos>,
+    pub(crate) h3: Option<WeakSliceMut<'a, Pos>>,
+
+    /// House delta: which level table this stream uses (see [`LevelTable`]). Kept out of the
+    /// cache-line-packed head of the struct; it is read once per deflate call, not per byte.
+    pub(crate) level_table: LevelTable,
+
     l_desc: TreeDesc<HEAP_SIZE>,             /* literal and length tree */
     d_desc: TreeDesc<{ 2 * D_CODES + 1 }>,   /* distance tree */
     bl_desc: TreeDesc<{ 2 * BL_CODES + 1 }>, /* Huffman tree for bit lengths */
@@ -1429,6 +1519,28 @@ enum DataType {
 }
 
 impl<'a> State<'a> {
+    /// Zero the 3-byte match table on first use (house delta). Cheap after the first call.
+    #[cold]
+    pub(crate) fn init_h3(&mut self) {
+        if self.h3.is_none() {
+            // SAFETY: `h3_region` points at `H3_SIZE` positions inside this stream's allocation,
+            // reserved for this table only; they are written here before any read.
+            unsafe {
+                self.h3_region.as_ptr().write_bytes(0, H3_SIZE);
+                self.h3 = Some(WeakSliceMut::from_raw_parts_mut(
+                    self.h3_region.as_ptr(),
+                    H3_SIZE,
+                ));
+            }
+        }
+    }
+
+    /// The configuration of the current level in this stream's level table.
+    #[inline(always)]
+    pub(crate) fn config(&self) -> &'static Config {
+        &self.level_table.table()[self.level as usize]
+    }
+
     pub const BIT_BUF_SIZE: u8 = BitWriter::BIT_BUF_SIZE;
 
     // log2(w_size)  (in the range MIN_WBITS..=MAX_WBITS)
@@ -1798,6 +1910,12 @@ pub(crate) const STD_MAX_MATCH: usize = 258;
 
 /// The minimum wanted match length, affects deflate_quick, deflate_fast, deflate_medium and deflate_slow
 pub(crate) const WANT_MIN_MATCH: usize = 4;
+
+/// House delta: entries in the dense levels' 3-byte match table (32 KiB of `Pos`).
+pub(crate) const H3_BITS: u32 = 14;
+pub(crate) const H3_SIZE: usize = 1 << H3_BITS;
+/// A 3-byte match farther than this costs more bits than 3 literals (zlib's TOO_FAR).
+pub(crate) const H3_MAX_DIST: usize = 4096;
 
 pub(crate) const MIN_LOOKAHEAD: usize = STD_MAX_MATCH + STD_MIN_MATCH + 1;
 
@@ -3406,6 +3524,7 @@ struct DeflateAllocOffsets {
     sym_buf_pos: usize,
     prev_pos: usize,
     head_pos: usize,
+    h3_pos: usize,
 }
 
 impl DeflateAllocOffsets {
@@ -3448,6 +3567,11 @@ impl DeflateAllocOffsets {
         let sym_buf_pos = curr_size.next_multiple_of(ALIGN_SIZE);
         curr_size = sym_buf_pos + sym_buf_size;
 
+        // House delta: the dense levels' 3-byte match table. Never touched (so never paged in or
+        // zeroed) unless a stream uses `LevelTable::Dense`.
+        let h3_pos = curr_size.next_multiple_of(ALIGN_SIZE);
+        curr_size = h3_pos + H3_SIZE * size_of::<Pos>();
+
         /* Add ALIGN_SIZE-1 to allow alignment (done in the 'init' and 'copy' functions), and round
          * size of buffer up to next multiple of ALIGN_SIZE */
         let total_size = (curr_size + (ALIGN_SIZE - 1)).next_multiple_of(ALIGN_SIZE);
@@ -3460,6 +3584,7 @@ impl DeflateAllocOffsets {
             sym_buf_pos,
             prev_pos,
             head_pos,
+            h3_pos,
         }
     }
 }

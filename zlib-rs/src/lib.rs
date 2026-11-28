@@ -43,7 +43,9 @@ mod weak_slice;
 pub use cpu_features::simd_path;
 pub use stable::{Deflate, DeflateError, Inflate, InflateError, Status};
 
-pub use deflate::{DeflateConfig, Method, Strategy};
+pub use deflate::{
+    default_level_table, set_default_level_table, DeflateConfig, LevelTable, Method, Strategy,
+};
 pub use inflate::InflateConfig;
 
 pub use deflate::{compress_bound, compress_slice};

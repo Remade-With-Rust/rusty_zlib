@@ -9,6 +9,7 @@ mod fast;
 mod huff;
 mod medium;
 mod quick;
+mod quick_dyn;
 mod rle;
 mod slow;
 mod stored;
@@ -33,7 +34,7 @@ pub fn run(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockState {
         Strategy::HuffmanOnly => deflate_huff(stream, flush),
         Strategy::Rle => deflate_rle(stream, flush),
         Strategy::Default | Strategy::Filtered | Strategy::Fixed => {
-            (CONFIGURATION_TABLE[stream.state.level as usize].func)(stream, flush)
+            (stream.state.config().func)(stream, flush)
         }
     }
 }
@@ -46,6 +47,12 @@ pub struct Config {
     pub nice_length: u16, /* quit search above this match length */
     pub max_chain: u16,
     pub func: CompressFunc,
+    /// House delta: use the 3-byte rolling hash even when `max_chain <= 1024`. The 4-byte hash
+    /// never offers a 3-byte match, and text is full of them. Only the dense table sets it.
+    pub force_roll: bool,
+    /// House delta: also consult the 3-byte match table when the hash chain finds nothing of
+    /// length 4 or more (`deflate_slow` only). Only the dense table sets it.
+    pub hash3: bool,
 }
 
 impl Config {
@@ -62,7 +69,19 @@ impl Config {
             nice_length,
             max_chain,
             func,
+            force_roll: false,
+            hash3: false,
         }
+    }
+
+    const fn hash3(mut self) -> Self {
+        self.hash3 = true;
+        self
+    }
+
+    const fn roll(mut self) -> Self {
+        self.force_roll = true;
+        self
     }
 }
 
@@ -78,5 +97,25 @@ pub static CONFIGURATION_TABLE: [Config; 10] = {
         Config::new(8, 32, 128, 256, slow::deflate_slow), // 7
         Config::new(32, 128, 258, 1024, slow::deflate_slow), // 8
         Config::new(32, 258, 258, 4096, slow::deflate_slow), // 9 /* max compression */
+    ]
+};
+
+/// House delta (rusty_zlib): the opt-in dense level table (`LevelTable::Dense`).
+///
+/// It aims at miniz_oxide's output size, or smaller, at each level, while staying faster than
+/// miniz_oxide at that level. Every entry was measured that way; see docs/house/dense-levels.md.
+/// The zlib-ng table above stays the default, and its output is identical to upstream.
+pub static DENSE_TABLE: [Config; 10] = {
+    [
+        Config::new(0, 0, 0, 0, stored::deflate_stored), // 0 /* store only */
+        Config::new(0, 0, 0, 0, quick_dyn::deflate_quick_dyn), // 1
+        Config::new(4, 4, 8, 4, slow::deflate_slow).hash3(), // 2
+        Config::new(4, 8, 32, 16, slow::deflate_slow).hash3(), // 3
+        Config::new(8, 16, 32, 32, slow::deflate_slow).hash3(), // 4
+        Config::new(8, 16, 64, 64, slow::deflate_slow).hash3(), // 5
+        Config::new(8, 16, 128, 128, slow::deflate_slow).hash3(), // 6
+        Config::new(8, 32, 128, 256, slow::deflate_slow).hash3(), // 7
+        Config::new(32, 128, 258, 1024, slow::deflate_slow).hash3(), // 8
+        Config::new(32, 258, 258, 4096, slow::deflate_slow), // 9 /* = zlib-ng 9 */
     ]
 };

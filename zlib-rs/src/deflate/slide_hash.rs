@@ -6,6 +6,10 @@ pub fn slide_hash(state: &mut crate::deflate::State) {
     // missing elements.
     slide_hash_chain(state.head.as_mut_slice(), wsize);
     slide_hash_chain(state.prev.as_mut_slice(), wsize);
+    // House delta: the dense levels' 3-byte table holds window positions too.
+    if let Some(h3) = state.h3.as_mut() {
+        slide_hash_chain(h3.as_mut_slice(), wsize);
+    }
 }
 
 fn slide_hash_chain(table: &mut [u16], wsize: u16) {

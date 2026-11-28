@@ -10,6 +10,9 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 
 [patch.crates-io]
 zlib-rs = { git = "https://github.com/Remade-With-Rust/rusty_zlib", tag = "v0.1.3" }
+# Only if you also depend on rusty_zlib directly: patch it to the same tag, or Cargo
+# links two copies (the shim uses rusty_zlib by path inside the git repository).
+rusty_zlib = { git = "https://github.com/Remade-With-Rust/rusty_zlib", tag = "v0.1.3" }
 ```
 
 Check that the patch took. Cargo ignores a patch that does not match, without a warning:
