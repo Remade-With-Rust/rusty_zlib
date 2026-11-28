@@ -1,0 +1,10 @@
+[package]
+name = "upstream-diff"
+version = "0.0.0"
+edition = "2021"
+publish = false
+[dependencies]
+up = { package = "zlib-rs", version = "=0.6.9", default-features = false, features = ["std", "rust-allocator"] }
+rz = { package = "rusty_zlib", path = "../../zlib-rs", default-features = false, features = ["std", "rust-allocator"] }
+[profile.release]
+debug = true
