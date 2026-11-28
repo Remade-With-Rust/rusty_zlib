@@ -48,7 +48,33 @@ every level 0-10, one-shot and streaming. Port a caller by swapping the path pre
 let z = rusty_zlib::compat::miniz::deflate::compress_to_vec_zlib(data, 9);
 ```
 
-`bench/miniz-diff` checks the identity against the real crate.
+`bench/miniz-diff` checks the identity against the real crate. Pin to 0.8: miniz_oxide 0.9's
+output differs from 0.8's (the zlib header at level 0, and the meaning of `MZFlush::Partial`).
+
+### Replacing fdeflate with byte-identical output
+
+The opt-in `fdeflate-compat` feature (needs `std`) adds `rusty_zlib::compat::fdeflate`, a
+vendored copy of fdeflate 0.3.7's compressor: `compress_to_vec`, `Compressor`,
+`StoredOnlyCompressor`. Its output is byte-identical to fdeflate 0.3.7. As in fdeflate itself,
+streaming output depends on how the input is split across `write_data` calls, so keep the same
+chunking (for example, one call per PNG row) to keep the same bytes. `bench/fdeflate-diff`
+checks it.
+
+### Smaller output: the dense level table (opt-in)
+
+The default level table is zlib-ng's, and its output is byte-identical to zlib-ng. The opt-in
+**dense** table compresses smaller and is still faster than miniz_oxide (measurements in
+[docs/house/dense-levels.md](docs/house/dense-levels.md)). Its output is not zlib-ng-identical
+and may change between releases.
+
+```rust,ignore
+// one stream, before any input:
+deflate.set_level_table(rusty_zlib::LevelTable::Dense)?;
+// or the whole process, at startup (also reaches flate2 through the shim):
+rusty_zlib::set_default_level_table(rusty_zlib::LevelTable::Dense);
+// or as a feature: rusty_zlib = { version = "0.1", features = ["dense-levels"] }
+//                  (through the shim: zlib-rs = { version = "0.6", features = ["dense-levels"] })
+```
 
 - What we changed on top of upstream, and why: [HOUSE.md](HOUSE.md)
 - Credit and licence: [NOTICE](NOTICE). The upstream zlib licence is kept unchanged.

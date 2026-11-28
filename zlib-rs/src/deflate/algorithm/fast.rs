@@ -1,15 +1,21 @@
 #![forbid(unsafe_code)]
 
-use super::flush_block;
+use super::{flush_block, h3_insert_run, h3_probe};
 use crate::deflate::hash_calc::StandardHashCalc;
 use crate::{
     deflate::{
-        fill_window, BlockState, DeflateStream, MIN_LOOKAHEAD, STD_MIN_MATCH, WANT_MIN_MATCH,
+        fill_window, BlockState, DeflateStream, Strategy, MIN_LOOKAHEAD, STD_MIN_MATCH,
+        WANT_MIN_MATCH,
     },
     DeflateFlush,
 };
 
 pub fn deflate_fast(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockState {
+    // House delta: dense level 2 also takes 3-byte matches (see `h3_probe`).
+    let use_h3 = stream.state.config().hash3 && stream.state.strategy == Strategy::Default;
+    if use_h3 {
+        stream.state.init_h3();
+    }
     loop {
         // Make sure that we always have enough lookahead, except
         // at the end of the input file. We need STD_MAX_MATCH bytes
@@ -41,14 +47,28 @@ pub fn deflate_fast(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSta
             let dist = state.strstart as isize - hash_head as isize;
 
             // Find the longest match for the string starting at offset state.strstart.
+            let mut match_len = 0;
             if dist <= state.max_dist() as isize && dist > 0 && hash_head != 0 {
                 // To simplify the code, we prevent matches with the string
                 // of window index 0 (in particular we have to avoid a match
                 // of the string with itself at the start of the input file).
-                let mut match_len;
                 (match_len, state.match_start) =
                     crate::deflate::longest_match::longest_match(state, hash_head);
-                if match_len >= WANT_MIN_MATCH {
+            }
+            let min_len = if use_h3 {
+                match h3_probe(state) {
+                    Some(cand) if match_len < WANT_MIN_MATCH => {
+                        match_len = STD_MIN_MATCH;
+                        state.match_start = cand as u16;
+                        STD_MIN_MATCH
+                    }
+                    _ => WANT_MIN_MATCH,
+                }
+            } else {
+                WANT_MIN_MATCH
+            };
+            {
+                if match_len >= min_len {
                     let bflush = state.tally_dist(
                         state.strstart - state.match_start as usize,
                         match_len - STD_MIN_MATCH,
@@ -64,6 +84,9 @@ pub fn deflate_fast(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSta
                         state.strstart += 1;
 
                         state.insert_string(state.strstart, match_len);
+                        if use_h3 {
+                            h3_insert_run(state, state.strstart, match_len);
+                        }
                         state.strstart += match_len;
                     } else {
                         state.strstart += match_len;
