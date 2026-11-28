@@ -1,22 +1,30 @@
 // taken from https://docs.rs/tokio/latest/src/tokio/io/read_buf.rs.html#23-27
 // based on https://rust-lang.github.io/rfcs/2930-read-buf.html
 
+use core::mem::MaybeUninit;
+
 use crate::weak_slice::WeakSliceMut;
 
+/// House delta (rusty_zlib): the buffer is `MaybeUninit<u8>` and is never zeroed. Every push
+/// writes all 3 bytes of its slot, and only `[..filled]` is ever read, so nothing reads a byte
+/// that was not written. Upstream zeroed 48 KiB per block, then (house delta 1) per init.
 pub(crate) struct SymBuf<'a> {
-    buf: WeakSliceMut<'a, u8>,
+    buf: WeakSliceMut<'a, MaybeUninit<u8>>,
     filled: usize,
 }
 
 impl<'a> SymBuf<'a> {
     #[inline]
     pub fn iter(&self) -> impl Iterator<Item = (u16, u8)> + '_ {
-        self.buf.as_slice()[..self.filled]
-            .chunks_exact(3)
-            .map(|chunk| match *chunk {
-                [dist_low, dist_high, lc] => (u16::from_le_bytes([dist_low, dist_high]), lc),
-                _ => unreachable!("chunks are exactly 3 elements wide"),
-            })
+        let filled = &self.buf.as_slice()[..self.filled];
+        // SAFETY: every byte below `filled` was written by `push_lit` or `push_dist`, which
+        // both write all 3 bytes of the slot they append.
+        let filled: &[u8] =
+            unsafe { core::slice::from_raw_parts(filled.as_ptr().cast(), filled.len()) };
+        filled.chunks_exact(3).map(|chunk| match *chunk {
+            [dist_low, dist_high, lc] => (u16::from_le_bytes([dist_low, dist_high]), lc),
+            _ => unreachable!("chunks are exactly 3 elements wide"),
+        })
     }
 
     #[inline]
@@ -49,7 +57,7 @@ impl<'a> SymBuf<'a> {
         // upstream had: the checked store at `filled + 2` proves the whole slot is in range.
         let i = self.filled;
         let buf = self.buf.as_mut_slice();
-        buf[i + 2] = byte;
+        buf[i + 2] = MaybeUninit::new(byte);
         // SAFETY: `filled <= buf.len()` always holds, so `i + 2` cannot have wrapped, and the
         // store above proved `i + 2 < buf.len()`; bytes `i` and `i + 1` are therefore in bounds.
         unsafe { core::ptr::write_unaligned(buf.as_mut_ptr().add(i).cast::<[u8; 2]>(), [0, 0]) };
@@ -71,22 +79,23 @@ impl<'a> SymBuf<'a> {
         unsafe {
             core::ptr::write_unaligned(buf.as_mut_ptr().cast::<[u8; 2]>(), dist.to_le_bytes())
         };
-        buf[2] = len;
+        buf[2] = MaybeUninit::new(len);
 
         self.filled += 3;
     }
 
     pub(crate) unsafe fn from_raw_parts(ptr: *mut u8, lit_bufsize: usize) -> Self {
         Self {
-            buf: unsafe { WeakSliceMut::from_raw_parts_mut(ptr, lit_bufsize * 3) },
+            buf: unsafe { WeakSliceMut::from_raw_parts_mut(ptr.cast(), lit_bufsize * 3) },
             filled: 0,
         }
     }
 
     pub(crate) unsafe fn clone_to(&self, ptr: *mut u8) -> Self {
-        unsafe { ptr.copy_from_nonoverlapping(self.buf.as_ptr(), self.buf.len()) };
+        // An untyped copy: bytes beyond `filled` may be uninitialized, which is fine here.
+        unsafe { ptr.copy_from_nonoverlapping(self.buf.as_ptr().cast(), self.buf.len()) };
         Self {
-            buf: unsafe { WeakSliceMut::from_raw_parts_mut(ptr, self.buf.len()) },
+            buf: unsafe { WeakSliceMut::from_raw_parts_mut(ptr.cast(), self.buf.len()) },
             filled: self.filled,
         }
     }

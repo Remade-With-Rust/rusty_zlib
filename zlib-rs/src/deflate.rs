@@ -350,8 +350,6 @@ pub fn init(stream: &mut z_stream, config: DeflateConfig) -> ReturnCode {
         let pending = Pending::from_raw_parts(pending_ptr, 4 * lit_bufsize);
 
         let sym_buf_ptr = buf.add(allocs.sym_buf_pos);
-        // Initialize once: `SymBuf::clear` no longer re-zeroes it per block.
-        sym_buf_ptr.write_bytes(0u8, lit_bufsize * 3);
         let sym_buf = SymBuf::from_raw_parts(sym_buf_ptr, lit_bufsize);
 
         (window, prev, head, pending, sym_buf)
