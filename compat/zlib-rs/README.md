@@ -9,7 +9,7 @@ backend is the main one. You change no code, only one patch entry in your worksp
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 
 [patch.crates-io]
-zlib-rs = { git = "https://github.com/Remade-With-Rust/rusty_zlib", tag = "v0.1.2" }
+zlib-rs = { git = "https://github.com/Remade-With-Rust/rusty_zlib", tag = "v0.1.3" }
 ```
 
 Check that the patch took. Cargo ignores a patch that does not match, without a warning:

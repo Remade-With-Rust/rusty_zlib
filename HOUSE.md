@@ -98,6 +98,16 @@ parity by out_len+FNV; the null arm read 1.02 paired, z = 0.58):
 Both wins are real by the paired count, but small, and they sit at the size of the null arm's
 spread.
 
+### 0.1.3: safe Vec APIs (2026-11-28)
+
+| # | Change | Why |
+|---|---|---|
+| 12 | `Inflate::decompress_vec`, `Deflate::compress_vec` (flate2's `*_vec` semantics: write into spare capacity, extend the length) | rusty_pdf, rusty_tiff and rusty_exr forbid `unsafe`. Without these they had to zero-fill every output buffer (rusty_tiff: 101 ms vs 26 ms on 1,024 one-row strips), or keep flate2. |
+| 13 | `Inflate::set_validate_checksum(bool)` | rusty_png ignores Adler-32, as libpng and fdeflate do |
+| 14 | `bench/upstream-diff`: byte-for-byte against zlib-rs 0.6.9 | 6,336 cases identical: L0-9, all strategies, raw/zlib/gzip, sync/full/partial/block flushes, 64 KiB and 7-byte output buffers |
+
+Codec code is unchanged; output is identical to 0.1.2.
+
 ## Gates (portfolio.md §2), Library kind
 
 | Gate | Status | Note |
