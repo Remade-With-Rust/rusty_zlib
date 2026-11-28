@@ -199,10 +199,11 @@ fn emit_match(state: &mut State, m: Match) -> bool {
     } else {
         // check_match(s, m.strstart, m.match_start, m.match_length);
 
-        bflush |= state.tally_dist(
-            (m.strstart - m.match_start) as usize,
-            m.match_length as usize - STD_MIN_MATCH,
-        );
+        // `1 <= dist <= max_dist < 2^15` and `match_length <= STD_MAX_MATCH`, so both masks are
+        // the identity; they let LLVM prove the `d_code` and `LENGTH_CODE` lookups in range.
+        let dist = (((m.strstart - m.match_start) as usize).wrapping_sub(1) & 0x7FFF) + 1;
+        let len = (m.match_length as usize - STD_MIN_MATCH) & 0xFF;
+        bflush |= state.tally_dist(dist, len);
     }
     state.lookahead -= m.match_length as usize;
 
