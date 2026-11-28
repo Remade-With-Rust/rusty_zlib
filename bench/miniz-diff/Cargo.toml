@@ -1,0 +1,17 @@
+[package]
+name = "miniz-diff"
+version = "0.0.0"
+edition = "2021"
+publish = false
+default-run = "miniz-diff"
+description = "Byte-for-byte differential: rusty_zlib::compat::miniz vs miniz_oxide 0.8.9"
+
+[dependencies]
+rz = { package = "rusty_zlib", path = "../../zlib-rs", features = ["miniz-compat"] }
+m8 = { package = "miniz_oxide", version = "=0.8.9" }
+m9 = { package = "miniz_oxide", version = "=0.9.1" } # report-only comparison
+
+[profile.release]
+debug = true
+
+[workspace] # standalone bench crate, not a workspace member

@@ -36,6 +36,20 @@ Check it took with `cargo tree -e normal,features -i rusty_zlib`. Cargo ignores 
 does not match and does not warn. `rusty_zlib::simd_path()` reports which SIMD path a build
 reaches (`"avx2"`, `"neon"`, `"scalar"`, ...).
 
+### Replacing miniz_oxide with byte-identical output
+
+The opt-in `miniz-compat` feature adds `rusty_zlib::compat::miniz`, a vendored copy of
+miniz_oxide 0.8.9's compressor (no `unsafe`). Its output is byte-identical to miniz_oxide 0.8.9 at
+every level 0-10, one-shot and streaming. Port a caller by swapping the path prefix
+`miniz_oxide::` for `rusty_zlib::compat::miniz::`:
+
+```rust,ignore
+// rusty_zlib = { version = "0.1", features = ["miniz-compat"] }
+let z = rusty_zlib::compat::miniz::deflate::compress_to_vec_zlib(data, 9);
+```
+
+`bench/miniz-diff` checks the identity against the real crate.
+
 - What we changed on top of upstream, and why: [HOUSE.md](HOUSE.md)
 - Credit and licence: [NOTICE](NOTICE). The upstream zlib licence is kept unchanged.
 

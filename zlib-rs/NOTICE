@@ -10,3 +10,9 @@ unchanged and applies to this fork. zlib-rs is itself derived from zlib
 (Jean-loup Gailly and Mark Adler) and zlib-ng.
 
 Every change this fork makes on top of upstream is listed in HOUSE.md.
+
+The optional `miniz-compat` feature (src/compat/miniz/) contains a vendored copy of
+the DEFLATE compressor from miniz_oxide 0.8.9 (https://github.com/Frommi/miniz_oxide),
+Copyright (c) Frommi, oyvindln and miniz_oxide contributors, itself a Rust port of miniz by
+Rich Geldreich. miniz_oxide is licensed "MIT OR Zlib OR Apache-2.0"; rusty_zlib uses it under
+the zlib license. It is kept verbatim so its output is byte-identical to miniz_oxide 0.8.9.
