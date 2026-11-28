@@ -32,7 +32,7 @@ rstest = "0.23.0"
 [dependencies.zlib-rs]
 package = "rusty_zlib"
 path = "../zlib-rs"
-features =  ["__internal-fuzz"]
+features =  ["__internal-fuzz", "c-allocator"] # targets hand zlib-ng the C allocator
 
 [dependencies.libz-rs-sys]
 path = "../libz-rs-sys"
@@ -92,5 +92,11 @@ doc = false
 [[bin]]
 name = "infback"
 path = "fuzz_targets/infback.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "inflate_streams"
+path = "fuzz_targets/inflate_streams.rs"
 test = false
 doc = false
