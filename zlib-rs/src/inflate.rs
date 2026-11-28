@@ -537,6 +537,8 @@ impl<'a> State<'a> {
         }
     }
 
+    // Only used by inflateBack now; builds that never reach infback would warn.
+    #[allow(dead_code)]
     fn len_table_get(&self, index: usize) -> Code {
         self.len_table_ref()[index]
     }
@@ -1663,10 +1665,15 @@ impl State<'_> {
                         break 'blk Mode::CodeLens;
                     }
                     Mode::CodeLens => {
+                        // LenLens (the only way into CodeLens) just set `len_table` to the
+                        // code-length code in `codes_codes`, and nothing changes it before the
+                        // tables below are built, so look it up directly instead of matching on
+                        // `len_table.codes` for every symbol.
+                        debug_assert!(matches!(self.len_table.codes, Codes::Codes));
                         while self.have < self.nlen + self.ndist {
                             let here = loop {
                                 let bits = self.bit_reader.bits(self.len_table.bits);
-                                let here = self.len_table_get(bits as usize);
+                                let here = self.codes_codes[bits as usize];
                                 if here.bits <= self.bit_reader.bits_in_buffer() {
                                     break here;
                                 }
