@@ -2,6 +2,18 @@ use crate::deflate::{Pos, State, MIN_LOOKAHEAD, STD_MAX_MATCH, STD_MIN_MATCH};
 
 const EARLY_EXIT_TRIGGER_LEVEL: i8 = 5;
 
+/// `ACCEPT_MASK[n]` covers the low `n + 1` bytes of a little-endian u64: a candidate beats a
+/// best length `n < 8` exactly when those bytes of `scan ^ match` are all zero.
+const ACCEPT_MASK: [u64; 8] = {
+    let mut t = [0u64; 8];
+    let mut n = 0;
+    while n < 8 {
+        t[n] = if n == 7 { u64::MAX } else { (1u64 << (8 * (n + 1))) - 1 };
+        n += 1;
+    }
+    t
+};
+
 /// Find the (length, offset) in the window of the longest match for the string
 /// at offset cur_match
 #[inline]
@@ -204,23 +216,36 @@ fn longest_match_help<const SLOW: bool>(
                         .try_into()
                         .unwrap(),
                 );
+                // A candidate can only win if its first `best_len + 1` bytes all match, i.e. the
+                // low `8 * (best_len + 1)` bits of the little-endian xor are zero. Testing that
+                // mask is the same predicate as `trailing_zeros / 8 > best_len`, but costs one
+                // `and` on the reject path (the common one) instead of tzcnt + shift + compare.
+                // best_len < 8 in this arm, so the table index is in bounds.
+                let accept_mask = ACCEPT_MASK[best_len];
                 loop {
                     let bs = mbase_start.wrapping_add(cur_match as usize);
                     let match_val =
                         u64::from_ne_bytes(core::slice::from_raw_parts(bs, 8).try_into().unwrap());
-                    let cmp = scan_val ^ match_val;
-                    if cmp == 0 {
-                        // The first 8 bytes all matched. Additional scanning will be needed
-                        // (the compare256 call below) to determine the full match length.
-                        break;
-                    }
-                    // Compute the number of leading bytes that match.
-                    let cmp_len = cmp.to_le().trailing_zeros() as usize / 8;
-                    if cmp_len > best_len {
-                        // The match is fully contained within the 8 bytes just compared,
-                        // so we know the match length without needing to do the more
-                        // expensive compare256 operation.
-                        len = cmp_len;
+                    let cmp = (scan_val ^ match_val).to_le();
+                    if cmp & accept_mask == 0 {
+                        // The two forms below compute the same `len`; they differ only in
+                        // how LLVM allocates registers around them. Measured (callgrind Ir vs
+                        // the tzcnt/shift/compare original): the first is -20.0M on c9 where
+                        // the second is -62.3M, while the second is +4.0M on c3 where the
+                        // first is -1.8M. SLOW is the instance inlined into deflate_slow.
+                        if SLOW {
+                            // Number of leading bytes that match; 8 when all of them do.
+                            let cmp_len = cmp.trailing_zeros() as usize / 8;
+                            if cmp_len < 8 {
+                                len = cmp_len;
+                            }
+                        } else if cmp != 0 {
+                            len = cmp.trailing_zeros() as usize / 8;
+                        }
+                        // A nonzero `len` means the match is fully contained within the 8
+                        // bytes just compared, so no compare256 is needed. Otherwise the first
+                        // 8 bytes all matched and `len` stays 0: the compare256 call below
+                        // determines the full match length.
                         break;
                     }
                     goto_next_in_chain!();
