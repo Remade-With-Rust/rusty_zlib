@@ -3108,15 +3108,21 @@ impl<const N: usize> Heap<N> {
 
         // The heap ordering logic uses a primary sort on frequency and a secondary sort on
         // depth; `Self::key` holds both packed into one integer.
-        let v = self.heap[k];
+        //
+        // House delta (rusty_zlib): the live heap is re-sliced to `[..=heap_len]` once, so
+        // the loop conditions `j <= heap_len` and `j < heap_len` prove both son loads in
+        // bounds and the per-level bounds checks against `N` disappear.
+        let heap_len = self.heap_len;
+        let heap = &mut self.heap[..=heap_len];
+        let v = heap[k];
         let v_val = Self::key(v);
         let mut j = k << 1; /* left son of k */
 
-        while j <= self.heap_len {
+        while j <= heap_len {
             /* Set j to the smallest of the two sons: */
-            let mut j_entry = self.heap[j];
-            if j < self.heap_len {
-                let j1_entry = self.heap[j + 1];
+            let mut j_entry = heap[j];
+            if j < heap_len {
+                let j1_entry = heap[j + 1];
                 if Self::key(j1_entry) <= Self::key(j_entry) {
                     j += 1;
                     j_entry = j1_entry;
@@ -3129,14 +3135,14 @@ impl<const N: usize> Heap<N> {
             }
 
             /* Exchange v with the smallest son */
-            self.heap[k] = j_entry;
+            heap[k] = j_entry;
             k = j;
 
             /* And continue down the tree, setting j to the left son of k */
             j <<= 1;
         }
 
-        self.heap[k] = v;
+        heap[k] = v;
     }
 
     /// Remove the smallest element from the heap and recreate the heap with
