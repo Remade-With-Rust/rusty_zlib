@@ -1,6 +1,10 @@
 [![CI](https://github.com/Remade-With-Rust/rusty_zlib/actions/workflows/checks.yaml/badge.svg?branch=main)](https://github.com/Remade-With-Rust/rusty_zlib/actions/workflows/checks.yaml)
 [![Crates.io](https://img.shields.io/crates/v/rusty_zlib.svg)](https://crates.io/crates/rusty_zlib)
 
+### In The Wild with 109 Active Installs
+
+FREE RAG Converter Online -- <a href="https://RAGconverter.com">RAGconverter.com</a>
+
 # rusty_zlib
 
 **rusty_zlib** is the [Remade-With-Rust](https://github.com/Remade-With-Rust) fork of
