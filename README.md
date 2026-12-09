@@ -64,6 +64,32 @@ streaming output depends on how the input is split across `write_data` calls, so
 chunking (for example, one call per PNG row) to keep the same bytes. `bench/fdeflate-diff`
 checks it.
 
+### Matching madler zlib and CPython byte for byte
+
+The opt-in `madler-compat` feature (no `std` needed) adds `rusty_zlib::compat::madler`, a safe-Rust
+port of madler zlib 1.3.2's compressor (`deflate.c`/`trees.c`). Its output is byte-identical to
+madler zlib at every level 0-9, strategy, window size 8-15 and memLevel 1-9, for raw, zlib and gzip
+streams, one-shot and streaming. madler zlib is what CPython's `zlib`, `gzip` and `zipfile` modules
+use, so a Rust port of a Python program can reproduce their bytes. (The default compressor's output
+is zlib-ng's, which differs from madler's on inputs above a few KB.)
+
+```rust,ignore
+// rusty_zlib = { version = "0.1", features = ["madler-compat"] }
+use rusty_zlib::compat::madler::{compress_to_vec, Deflate, Flush, Format, Strategy};
+let z = compress_to_vec(body, 6, Format::Zlib);   // zlib.compress(body, 6)
+let raw = compress_to_vec(body, 9, Format::Raw);  // the deflate stream inside gzip.compress(body)
+let mut c = Deflate::new(6, -15, 8, Strategy::Default)?; // zlib.compressobj(6, DEFLATED, -15)
+let mut out = c.compress_like_cpython(part, Flush::NoFlush)?; // c.compress(part)
+out.extend(c.compress_like_cpython(&[], Flush::Finish)?);     // c.flush()
+```
+
+As in zlib itself, the bytes can depend on how much output space each `deflate()` call gets (level
+0 always does). `compress_to_vec` and `compress_like_cpython` repeat CPython's exact call sequence
+(one `deflate()` per output block of 32 KiB, 64 KiB, 256 KiB, 1 MiB, ...); with `Deflate::compress`
+you pick the output space per call. The gzip header's OS byte is `Config::os_code` (default 3, as
+on Linux; Windows builds of zlib write 10). `bench/madler-diff` checks the identity against madler
+zlib 1.3.2 (libz-sys) and against CPython's own `zlib` (1.3.2 on Windows, 1.4 on Linux).
+
 ### Smaller output: the dense level table (opt-in)
 
 The default level table is zlib-ng's, and its output is byte-identical to zlib-ng. The opt-in

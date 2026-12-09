@@ -15,6 +15,10 @@
 //! compressor ([`crate::Deflate`], [`crate::compress_slice`]) produces zlib-ng's output instead,
 //! which differs from madler's on inputs above a few KB (different match finder).
 //!
+//! `gzip.compress(data, level)` and `zipfile` write their own container around a raw deflate
+//! stream that CPython gets from zlib: that stream is `compress_to_vec(data, level, Format::Raw)`.
+//! madler zlib 1.4 (CPython 3.12 on Linux) produces the same deflate bytes as 1.3.2.
+//!
 //! # One-shot
 //!
 //! [`compress_to_vec`] is `zlib.compress(data, level, wbits)`: memLevel 8, the default strategy,

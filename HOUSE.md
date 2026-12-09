@@ -129,6 +129,23 @@ unless the dense table is in use. miniz_oxide 0.9.1 differs from 0.8.9 (zlib hea
 `MZFlush::Partial`), so the miniz compat mode is pinned to 0.8.9. fdeflate's streaming output
 depends on how input is split across `write_data` calls, in fdeflate itself and here.
 
+### Unreleased: madler-compat
+
+| # | Change | Why |
+|---|---|---|
+| 24 | `compat::madler` behind feature `madler-compat` (off by default; implies `rust-allocator`; no `std` needed): a line-for-line safe-Rust port of madler zlib 1.3.2 `deflate.c`/`trees.c` (default build), `#![forbid(unsafe_code)]`, Adler-32/CRC-32 from `crate::adler32`/`crate::crc32`. API: `compress_to_vec(input, level, Format)`, `compress_to_vec_with(input, Config)`, `Deflate` (`new`/`with_config`, `compress`, `compress_vec`, `compress_like_cpython`, `set_dictionary`, `reset`, `total_in`/`total_out`), `Flush`, `Status`, `Strategy`. Gzip OS byte configurable (`Config::os_code`, default 3). Forwarded by the shim. | A Rust port of a Python system must match CPython's `zlib`/`gzip`/`zipfile` bytes, which come from madler zlib. zlib-ng's match finder (the default path) diverges from madler's on inputs above a few KB. |
+| 25 | `bench/madler-diff`: byte-for-byte against madler zlib 1.3.2 (libz-sys 1.1.32, bundled source, `zlibVersion()` checked) | 45,817 cases identical. One-shot 25,817: L0-9 x 5 strategies x wbits -15/15/31/-9/9..14 x memLevel 1/8/9 on silesia slices 0 B-300 KB, random, zeros, repetitive, JSON 4.5-300 KB; wbits 8; the whole 15.7 MB tar at L1/6/9; image data at every level and strategy. Each case is compared under CPython's call sequence and under one big `Z_FINISH` call. Streaming: 20,000 random sessions, 422,510 `deflate()` calls, each call's return code, consumed and written counts and bytes compared: random input chunks, output space 0/1/7/13/random/64 KiB, random Partial/Sync/Full/Block/Finish flushes, `deflateSetDictionary`, `deflateReset` with a second stream. |
+| 26 | CPython oracle (`bench/madler-diff/py_oracle.py` + `check-oracle`): `zlib.compress`, `compressobj().compress()+flush()` (one call and chunked), `gzip.compress(mtime=0)` payload | Windows CPython 3.11.15 (zlib 1.3.2): 988 cases identical. Linux CPython 3.12.16 (zlib 1.4, the consumer's interpreter, WSL): 988 cases identical. Of each, 520 at L6/L9 (400 on inputs of 4.5 KB to 3 MB, JSON bodies included); L0 and L1 too, and L0 matching confirms CPython's output-block schedule. |
+| 27 | fuzz target `madler_compat` (separate crate `fuzz/madler`, since `fuzz/` links zlib-ng under the same C symbol names): one-shot and arbitrary streaming call sequences vs madler zlib, every output inflated by rusty_zlib | Run in WSL, 10 min each, no finding: 5,495 runs with ASan (8 exec/s; inputs tiled up to 255 KB), then 37,034 runs without a sanitizer (61 exec/s; tiling capped at 64 KB). The first run's single crash was in the harness (it inflated a stream that a mid-input Finish had ended early and compared it with the whole input); the Rust and C bytes were equal. |
+
+Speed (single process, best of 5, same CPython call sequence on both sides, output asserted equal): silesia-small.tar (15.7 MB) L6 C 639 ms / Rust 601 ms (0.94x), L9 1,504 / 1,363 ms (0.91x); image data (1.6 MB inflated PNG IDAT) L6 221 / 222 ms (1.00x), L9 479 / 446 ms (0.93x). C is libz-sys's bundled madler zlib built by cc (MSVC, release). The Rust port's `longest_match` compares 8 bytes at a time where C compares one; the output is the same.
+
+madler zlib 1.3.2 and 1.4 produce the same raw and zlib bytes on every case compared (1,580 by the
+coordinator, plus the oracle above); only the gzip OS byte differs between Windows (10) and Unix
+(3) builds. Output can depend on the output space per `deflate()` call, as in zlib: match the
+caller's call pattern. The default (zlib-ng) path is untouched: `bench/upstream-diff` still reports
+6,336 identical cases.
+
 ## Gates (portfolio.md §2), Library kind
 
 | Gate | Status | Note |
