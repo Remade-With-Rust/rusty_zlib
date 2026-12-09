@@ -6,5 +6,8 @@
 #[cfg(feature = "miniz-compat")]
 pub mod miniz;
 
+#[cfg(feature = "madler-compat")]
+pub mod madler;
+
 #[cfg(feature = "fdeflate-compat")]
 pub mod fdeflate;

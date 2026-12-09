@@ -21,6 +21,7 @@ rust-allocator = ["rusty_zlib/rust-allocator"]
 c-allocator = ["rusty_zlib/c-allocator"]
 dense-levels = ["rusty_zlib/dense-levels"] # opt-in smaller output; not zlib-ng-identical
 miniz-compat = ["rusty_zlib/miniz-compat"]
+madler-compat = ["rusty_zlib/madler-compat"]
 fdeflate-compat = ["rusty_zlib/fdeflate-compat"]
 
 [dependencies]

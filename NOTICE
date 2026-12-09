@@ -21,3 +21,9 @@ zlib-rs/src/compat/fdeflate/ (cargo feature `fdeflate-compat`, off by default) c
 code vendored from fdeflate 0.3.7 (https://github.com/image-rs/fdeflate), Copyright (c)
 The image-rs Developers, dual-licensed MIT OR Apache-2.0. rusty_zlib uses it under the MIT
 license; the MIT terms in zlib-rs/src/compat/fdeflate/LICENSE-MIT apply to those files.
+
+The optional `madler-compat` feature (zlib-rs/src/compat/madler/, off by default) is a Rust port
+of the DEFLATE compressor of madler zlib 1.3.2 (deflate.c, deflate.h, trees.c;
+https://github.com/madler/zlib), Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler,
+distributed under the zlib license. It is ported line for line so that its output is
+byte-identical to madler zlib's.

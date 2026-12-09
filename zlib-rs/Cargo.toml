@@ -25,6 +25,7 @@ c-allocator = [] # expose a malloc-based C allocator
 rust-allocator = [] # expose a rust global alloctor
 dense-levels = [] # house: make LevelTable::Dense the default (smaller output; not zlib-ng-identical)
 miniz-compat = ["rust-allocator"] # `compat::miniz`: byte-identical miniz_oxide 0.8.9 compressor (needs alloc)
+madler-compat = ["rust-allocator"] # `compat::madler`: byte-identical madler zlib 1.3.2 compressor, safe Rust port (needs alloc)
 __internal-fuzz = ["arbitrary"]
 __internal-fuzz-disable-checksum = [] # disable checksum validation on inflate
 __internal-test = ["quickcheck"]
