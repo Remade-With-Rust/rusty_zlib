@@ -129,7 +129,7 @@ unless the dense table is in use. miniz_oxide 0.9.1 differs from 0.8.9 (zlib hea
 `MZFlush::Partial`), so the miniz compat mode is pinned to 0.8.9. fdeflate's streaming output
 depends on how input is split across `write_data` calls, in fdeflate itself and here.
 
-### Unreleased: madler-compat
+### 0.1.5: madler-compat (2026-12-09)
 
 | # | Change | Why |
 |---|---|---|
@@ -143,7 +143,11 @@ Speed (single process, best of 5, same CPython call sequence on both sides, outp
 madler zlib 1.3.2 and 1.4 produce the same raw and zlib bytes on every case compared (1,580 by the
 coordinator, plus the oracle above); only the gzip OS byte differs between Windows (10) and Unix
 (3) builds. Output can depend on the output space per `deflate()` call, as in zlib: match the
-caller's call pattern. The default (zlib-ng) path is untouched: `bench/upstream-diff` still reports
+caller's call pattern. Independent release check: 176/176 identical against the consumer's CPython 3.12.16 (zlib 1.4) on
+`gzip.compress` raw payloads and `zlib.compress` at L6/L9, on JSON bodies 4.5 KB-2 MB and corpus slices
+up to 3 MB, both via `compress_like_cpython` and the one-shot `compress_to_vec`. Asked for by
+disco-ontology, which must match Python byte for byte.
+The default (zlib-ng) path is untouched: `bench/upstream-diff` still reports
 6,336 identical cases.
 
 ## Gates (portfolio.md §2), Library kind
@@ -154,7 +158,7 @@ caller's call pattern. The default (zlib-ng) path is untouched: `bench/upstream-
 | G2 no C | pass for the shipped crate | `test-libz-rs-sys` depends on `libz-sys` (zlib-ng, C) **as the conformance oracle only**. It is a test crate and is never published. |
 | G3 targets | pass | host; `wasm32-unknown-unknown`; `riscv32imc-unknown-none-elf` with `--no-default-features` |
 | G10 licence | pass | the Zlib licence is kept as upstream ships it, plus NOTICE |
-| Tests | pass | `rusty_zlib` 115/115 (all features); `test-libz-rs-sys` 280/280 against the C oracle |
+| Tests | pass | `rusty_zlib` 121/121 (all features); `test-libz-rs-sys` 280/280 against the C oracle |
 
 ## Optimisation rules
 

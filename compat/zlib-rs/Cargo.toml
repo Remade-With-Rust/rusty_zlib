@@ -25,4 +25,4 @@ madler-compat = ["rusty_zlib/madler-compat"]
 fdeflate-compat = ["rusty_zlib/fdeflate-compat"]
 
 [dependencies]
-rusty_zlib = { version = "0.1.4", path = "../../zlib-rs", default-features = false }
+rusty_zlib = { version = "0.1.5", path = "../../zlib-rs", default-features = false }
