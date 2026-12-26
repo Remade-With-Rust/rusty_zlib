@@ -1,3 +1,4 @@
+use crate::deflate::compare256::first_chunk;
 use crate::deflate::{Pos, State, MIN_LOOKAHEAD, STD_MAX_MATCH, STD_MIN_MATCH};
 
 const EARLY_EXIT_TRIGGER_LEVEL: i8 = 5;
@@ -53,7 +54,10 @@ fn longest_match_help<const SLOW: bool, const EARLY_EXIT: bool>(
     let strstart = state.strstart;
     let wmask = state.w_mask();
     let window = state.window.filled();
-    let scan = &window[strstart..];
+
+    // The one bounds check for all reads of the current string: it is followed by at least
+    // MIN_LOOKAHEAD (258 + 3 + 1) bytes of window, and no match is longer than 258.
+    let scan: &[u8; MIN_LOOKAHEAD] = first_chunk(&window[strstart..]).expect("need lookahead");
 
     // Elide bounds checks in the loop.
     let prev = &state.prev.as_slice()[..=wmask];
@@ -146,12 +150,7 @@ fn longest_match_help<const SLOW: bool, const EARLY_EXIT: bool>(
         limit_base = 0;
     }
 
-    let scan_start = window[strstart..].as_ptr();
-
-    assert!(
-        strstart <= state.window_size.saturating_sub(MIN_LOOKAHEAD),
-        "need lookahead"
-    );
+    let scan_start = scan.as_ptr();
 
     loop {
         if cur_match >= strstart {
@@ -268,11 +267,6 @@ fn longest_match_help<const SLOW: bool, const EARLY_EXIT: bool>(
                 crate::deflate::compare256::compare256_slice(&scan[2..], src1) + 2
             };
         }
-
-        assert!(
-            scan.as_ptr() as usize + len <= window.as_ptr() as usize + (state.window_size - 1),
-            "wild scan"
-        );
 
         if len > best_len {
             match_start = (cur_match - match_offset) as Pos;
