@@ -36,7 +36,7 @@ fn deflate_slow_impl<const H3: bool>(
 
     let use_h3 = H3;
     let max_dist = stream.state.max_dist();
-    let h3_reach = h3_reach(&stream.state);
+    let h3_reach = h3_reach(stream.state);
 
     let mut match_available = stream.state.match_available;
 

@@ -845,11 +845,7 @@ fn lm_set_level(state: &mut State, level: i8) {
     state.nice_match = config.nice_length;
     state.max_chain_length = config.max_chain;
 
-    state.hash_calc_variant = if config.force_roll {
-        HashCalcVariant::Roll
-    } else {
-        HashCalcVariant::for_max_chain_length(state.max_chain_length)
-    };
+    state.hash_calc_variant = HashCalcVariant::for_max_chain_length(state.max_chain_length);
     state.level = level;
 }
 
@@ -911,7 +907,7 @@ pub(crate) fn set_level_table(stream: &mut DeflateStream, table: LevelTable) -> 
     }
     stream.state.level_table = table;
     let level = stream.state.level;
-    lm_set_level(&mut stream.state, level);
+    lm_set_level(stream.state, level);
     true
 }
 
@@ -3863,7 +3859,7 @@ mod test {
             )
         }
 
-        let mut check = |lc: u8, dist: usize| {
+        let check = |lc: u8, dist: usize| {
             let l = trees_tbl::LENGTH_CODE[lc as usize] as usize;
             // Code 28 has no extra bits: nothing but the code is sent.
             let l_value = if l == 28 { 0 } else { lc as usize };

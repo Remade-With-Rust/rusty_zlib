@@ -28,7 +28,7 @@ fn deflate_fast_impl<const H3: bool>(
     flush: DeflateFlush,
 ) -> BlockState {
     let use_h3 = H3;
-    let h3_reach = h3_reach(&stream.state);
+    let h3_reach = h3_reach(stream.state);
     loop {
         // Make sure that we always have enough lookahead, except
         // at the end of the input file. We need STD_MAX_MATCH bytes

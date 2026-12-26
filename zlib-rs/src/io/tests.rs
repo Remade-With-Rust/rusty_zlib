@@ -46,7 +46,7 @@ impl Read for Chunks {
 
 impl BufRead for Chunks {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
-        while self.0.front().map_or(false, |c| c.is_empty()) {
+        while self.0.front().is_some_and(|c| c.is_empty()) {
             self.0.pop_front();
         }
         Ok(self.0.front().map_or(&[], |c| c.as_slice()))
@@ -89,6 +89,10 @@ fn all<R: Read>(mut r: R) -> io::Result<Vec<u8>> {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "too slow; small_streams_through_every_type covers these paths"
+)]
 fn png_idat_split_across_chunks() {
     // A PNG file whose one zlib stream is spread over IDAT chunks, as every encoder does.
     let pixels = sample(200_000);
@@ -117,6 +121,10 @@ fn png_idat_split_across_chunks() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "too slow; small_streams_through_every_type covers these paths"
+)]
 fn pdf_stream_arriving_piecewise() {
     // Pushed into a writer in pieces, with the end-of-line that PDF puts before `endstream`.
     let content = sample(50_000);
@@ -142,6 +150,10 @@ fn pdf_stream_arriving_piecewise() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "too slow; small_streams_through_every_type covers these paths"
+)]
 fn zip_entry_followed_by_a_data_descriptor() {
     let content = sample(30_000);
     let mut file = crate::compress_to_vec(&content, 6);
@@ -161,6 +173,10 @@ fn zip_entry_followed_by_a_data_descriptor() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "too slow; small_streams_through_every_type covers these paths"
+)]
 fn gzip_with_one_and_with_many_members() {
     let (a, b) = (sample(40_000), sample(70));
     // The second member is empty, which must not look like the end of the file.
@@ -193,6 +209,10 @@ fn gzip_trailing_garbage() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "too slow; small_streams_through_every_type covers these paths"
+)]
 fn truncation_and_bad_checksums_are_errors() {
     let data = sample(2000);
     let mut z = zlib(&data);
@@ -225,6 +245,10 @@ fn truncation_and_bad_checksums_are_errors() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "too slow; small_streams_through_every_type covers these paths"
+)]
 fn encoders_round_trip_with_flushes() {
     let data = sample(300_000);
     for level in 0..=9 {
@@ -250,6 +274,10 @@ fn encoders_round_trip_with_flushes() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "too slow; small_streams_through_every_type covers these paths"
+)]
 fn a_failing_writer_can_be_retried_without_losing_bytes() {
     let data = sample(100_000);
     let expect = gzip(&data);
@@ -297,6 +325,10 @@ fn finishing_twice_and_dropping() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "too slow; small_streams_through_every_type covers these paths"
+)]
 fn readers_do_not_return_zero_early_and_stop_at_the_end() {
     let data = sample(1000);
     let mut d = read::ZlibDecoder::new(BufReader::new(Cursor::new(zlib(&data))));
@@ -338,6 +370,10 @@ impl Read for Hiccup<'_> {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "too slow; small_streams_through_every_type covers these paths"
+)]
 fn read_to_end_matches_the_default_method() {
     for n in [0, 1, 31, 32, 33, 5000, 120_000] {
         let data = sample(n);
@@ -400,6 +436,10 @@ fn read_to_end_matches_the_default_method() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "too slow; small_streams_through_every_type covers these paths"
+)]
 fn read_to_end_keeps_what_came_before_an_error() {
     let data = sample(100_000);
     let good = gzip(&data);
@@ -434,6 +474,10 @@ fn read_to_end_does_not_let_a_gzip_member_refer_to_the_one_before() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "too slow; small_streams_through_every_type covers these paths"
+)]
 fn a_reader_that_panics_does_not_lead_to_wrong_data() {
     struct Panics<'a>(&'a [u8], u32);
     impl Read for Panics<'_> {
@@ -459,6 +503,10 @@ fn a_reader_that_panics_does_not_lead_to_wrong_data() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "too slow; small_streams_through_every_type covers these paths"
+)]
 fn read_to_string_matches_the_default_method() {
     let text = "h\u{e9}llo w\u{f6}rld ".repeat(3000);
     let latin1 = [text.as_bytes(), b"\xe9"].concat();
@@ -473,5 +521,58 @@ fn read_to_string_matches_the_default_method() {
             assert_eq!(a.map_err(|e| e.kind()), b.map_err(|e| e.kind()));
             assert!(ours == expect || cut != 0 && ours.starts_with(&expect));
         }
+    }
+}
+
+/// Small enough for Miri, and large enough that `read_to_end` has to grow its vector and matches
+/// reach back over earlier calls.
+#[test]
+fn small_streams_through_every_type() {
+    let data = sample(1500);
+    for level in [
+        Compression::none(),
+        Compression::fast(),
+        Compression::best(),
+    ] {
+        let mut d = write::DeflateEncoder::new(Vec::new(), level);
+        let mut z = write::ZlibEncoder::new(Vec::new(), level);
+        let mut g = write::GzEncoder::new(Vec::new(), level);
+        for part in data.chunks(700) {
+            d.write_all(part).unwrap();
+            z.write_all(part).unwrap();
+            z.flush().unwrap();
+            g.write_all(part).unwrap();
+        }
+        let (d, z, g) = (
+            d.finish().unwrap(),
+            z.finish().unwrap(),
+            g.finish().unwrap(),
+        );
+        let gg = [&g[..], &g[..]].concat();
+        let twice = [&data[..], &data[..]].concat();
+
+        for size in [97, 5000] {
+            assert_eq!(
+                all(bufread::DeflateDecoder::new(Chunks::new(&d, size))).unwrap(),
+                data
+            );
+            assert_eq!(
+                all(read::ZlibDecoder::new(Chunks::new(&z, size))).unwrap(),
+                data
+            );
+            let mut members = bufread::MultiGzDecoder::new(Chunks::new(&gg, size));
+            let mut out = vec![0; 100];
+            members.read_exact(&mut out).unwrap();
+            members.read_to_end(&mut out).unwrap();
+            assert_eq!(out, twice);
+
+            let mut w = write::MultiGzDecoder::new(Vec::new());
+            for part in gg.chunks(size) {
+                w.write_all(part).unwrap();
+            }
+            assert_eq!(w.finish().unwrap(), twice);
+        }
+        let short = all(read::ZlibDecoder::new(&z[..z.len() - 5]));
+        assert_eq!(short.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
     }
 }

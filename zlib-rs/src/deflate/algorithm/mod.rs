@@ -50,9 +50,6 @@ pub struct Config {
     pub nice_length: u16, /* quit search above this match length */
     pub max_chain: u16,
     pub func: CompressFunc,
-    /// House delta: use the 3-byte rolling hash even when `max_chain <= 1024`. The 4-byte hash
-    /// never offers a 3-byte match, and text is full of them. Only the dense table sets it.
-    pub force_roll: bool,
     /// House delta: also consult the 3-byte match table when the hash chain finds nothing of
     /// length 4 or more (`deflate_slow` only). Only the dense table sets it.
     pub hash3: bool,
@@ -72,18 +69,12 @@ impl Config {
             nice_length,
             max_chain,
             func,
-            force_roll: false,
             hash3: false,
         }
     }
 
     const fn hash3(mut self) -> Self {
         self.hash3 = true;
-        self
-    }
-
-    const fn roll(mut self) -> Self {
-        self.force_roll = true;
         self
     }
 }

@@ -11,7 +11,10 @@ const CAP: usize = 1 << 20;
 
 fn pull(r: impl Read) -> Option<Vec<u8>> {
     let mut out = Vec::new();
-    r.take(CAP as u64 + 1).read_to_end(&mut out).ok().map(|_| out)
+    r.take(CAP as u64 + 1)
+        .read_to_end(&mut out)
+        .ok()
+        .map(|_| out)
 }
 
 /// `None` for an error, and also for data after the stream when `write_all` refuses it.

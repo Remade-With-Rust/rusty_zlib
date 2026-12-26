@@ -647,6 +647,7 @@ mod test {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "too slow")]
     fn vec_append_round_trip_in_small_steps() {
         // Data large enough for several blocks, fed through 7-byte capacity steps so every
         // resume path is used; the Vec APIs must append and never touch existing bytes.
@@ -783,6 +784,7 @@ mod test {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "too slow")]
     fn dense_round_trips_every_level_strategy_and_flush() {
         let data = mixed_data(150_000);
         let strategies = [
@@ -896,6 +898,7 @@ mod test {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "too slow")]
     fn dense_level_one_is_in_effect_and_smaller() {
         let data = mixed_data(200_000);
         let mut sizes = [0usize; 2];

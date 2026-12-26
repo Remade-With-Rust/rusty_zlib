@@ -244,6 +244,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "too slow")]
     fn round_trips_every_level_and_size() {
         for n in [0, 1, 2, 255, 256, 257, 4096, 70_000] {
             let data = sample(n);
@@ -275,6 +276,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "too slow")]
     fn a_bomb_stops_at_the_limit_without_allocating_past_it() {
         let bomb = compress_to_vec_zlib(&vec![0u8; 50 << 20], 9);
         assert!(bomb.len() < 60_000);
@@ -285,6 +287,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "too slow")]
     fn damage_is_an_error_at_every_byte() {
         let data = sample(3000);
         let z = compress_to_vec_zlib(&data, 6);
