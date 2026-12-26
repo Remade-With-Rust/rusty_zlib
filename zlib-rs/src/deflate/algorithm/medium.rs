@@ -63,13 +63,40 @@ fn deflate_medium_help<const EARLY_EXIT: bool>(
         };
 
         let bflush = loop {
+            // A literal has no strings inside to insert and no end to give to the next match, so
+            // it takes a short round. Window positions fit in 16 bits; the mask says so, which
+            // proves the reads below in bounds.
+            let start = current_match.strstart & 0xFFFF;
+            if !EARLY_EXIT
+                && current_match.match_length == 1
+                && lookahead > MIN_LOOKAHEAD
+                && start + 1 + MIN_LOOKAHEAD < state.window.filled().len()
+            {
+                let literal = state.window.filled()[start];
+
+                state.strstart = start + 1;
+                let hash_head = StandardHashCalc::quick_insert_string(state, start + 1);
+                let following = find_match(state, start + 1, hash_head);
+
+                let bflush = state.tally_lit(literal);
+                lookahead -= 1;
+                state.lookahead = lookahead;
+
+                if bflush || lookahead <= MIN_LOOKAHEAD {
+                    next_match = following;
+                    break bflush;
+                }
+
+                current_match = following;
+                continue;
+            }
+
             if current_match.match_length >= WANT_MIN_MATCH {
                 insert_match(state, lookahead, current_match);
             }
 
             /* now, look ahead one */
-            // Window positions fit in 16 bits; the mask says so, which proves the reads below in
-            // bounds.
+            // The mask is the identity when there is lookahead left, see above.
             let next_start = (current_match.strstart + current_match.match_length) & 0xFFFF;
             let look_ahead = !EARLY_EXIT
                 && lookahead > MIN_LOOKAHEAD
