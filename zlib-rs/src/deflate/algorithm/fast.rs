@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use super::{flush_block, h3_insert_run, h3_probe};
+use super::{flush_block, h3_insert, h3_matches, h3_reach, insert_run_h3};
 use crate::deflate::hash_calc::StandardHashCalc;
 use crate::{
     deflate::{
@@ -28,6 +28,7 @@ fn deflate_fast_impl<const H3: bool>(
     flush: DeflateFlush,
 ) -> BlockState {
     let use_h3 = H3;
+    let h3_reach = h3_reach(&stream.state);
     loop {
         // Make sure that we always have enough lookahead, except
         // at the end of the input file. We need STD_MAX_MATCH bytes
@@ -67,18 +68,18 @@ fn deflate_fast_impl<const H3: bool>(
                 (match_len, state.match_start) =
                     crate::deflate::longest_match::longest_match(state, hash_head);
             }
-            let min_len = if use_h3 {
-                match h3_probe(state) {
-                    Some(cand) if match_len < WANT_MIN_MATCH => {
-                        match_len = STD_MIN_MATCH;
-                        state.match_start = cand as u16;
-                        STD_MIN_MATCH
-                    }
-                    _ => WANT_MIN_MATCH,
+            let mut min_len = WANT_MIN_MATCH;
+            if use_h3 {
+                let cand = h3_insert(state, state.strstart, val);
+                let window = state.window.filled();
+                if match_len < WANT_MIN_MATCH
+                    && h3_matches(window, cand, state.strstart, val, h3_reach)
+                {
+                    match_len = STD_MIN_MATCH;
+                    min_len = STD_MIN_MATCH;
+                    state.match_start = cand as u16;
                 }
-            } else {
-                WANT_MIN_MATCH
-            };
+            }
             {
                 if match_len >= min_len {
                     let bflush = state.tally_dist(
@@ -95,9 +96,10 @@ fn deflate_fast_impl<const H3: bool>(
                         match_len -= 1; /* string at strstart already in table */
                         state.strstart += 1;
 
-                        state.insert_string(state.strstart, match_len);
                         if use_h3 {
-                            h3_insert_run(state, state.strstart, match_len);
+                            insert_run_h3(state, state.strstart, match_len);
+                        } else {
+                            state.insert_string(state.strstart, match_len);
                         }
                         state.strstart += match_len;
                     } else {
