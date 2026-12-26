@@ -493,7 +493,7 @@ pub fn params(stream: &mut DeflateStream, level: i32, strategy: Strategy) -> Ret
             if state.matches == 1 {
                 self::slide_hash::slide_hash(state);
             } else {
-                state.head.as_mut_slice().fill(0);
+                state.clear_hash();
             }
             state.matches = 0;
         }
@@ -527,7 +527,7 @@ pub fn set_dictionary(stream: &mut DeflateStream, mut dictionary: &[u8]) -> Retu
     if dictionary.len() >= state.window.capacity() {
         if wrap == 0 {
             // clear the hash table
-            state.head.as_mut_slice().fill(0);
+            state.clear_hash();
 
             state.strstart = 0;
             state.block_start = 0;
@@ -817,7 +817,7 @@ fn lm_init(state: &mut State, head: HeadState) {
 
     // zlib uses CLEAR_HASH here
     if head == HeadState::NeedsClear {
-        state.head.as_mut_slice().fill(0);
+        state.clear_hash();
     }
 
     // Set the default configuration parameters:
@@ -1644,6 +1644,14 @@ enum DataType {
 }
 
 impl<'a> State<'a> {
+    /// Forget every earlier position, so that what follows cannot refer to it or depend on it.
+    fn clear_hash(&mut self) {
+        self.head.as_mut_slice().fill(0);
+        if let Some(h3) = &mut self.h3 {
+            h3.as_mut_slice().fill(0);
+        }
+    }
+
     /// Zero the 3-byte match table on first use (house delta). Cheap after the first call.
     #[cold]
     pub(crate) fn init_h3(&mut self) {
@@ -3083,7 +3091,7 @@ pub fn deflate(stream: &mut DeflateStream, flush: DeflateFlush) -> ReturnCode {
                         // marked as "last block".
                         zng_tr_stored_block(state, 0..0, false);
 
-                        state.head.as_mut_slice().fill(0); // forget history
+                        state.clear_hash(); // forget history
 
                         if state.lookahead == 0 {
                             state.strstart = 0;

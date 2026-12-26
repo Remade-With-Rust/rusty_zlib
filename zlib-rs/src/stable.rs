@@ -845,6 +845,56 @@ mod test {
         }
     }
 
+    fn dense_deflate(d: &mut Deflate, input: &[u8], flush: DeflateFlush) -> Vec<u8> {
+        let mut z = Vec::with_capacity(crate::compress_bound(input.len()) + 64);
+        d.compress_vec(input, &mut z, flush).unwrap();
+        assert!(z.len() < z.capacity());
+        z
+    }
+
+    fn new_dense(level: i32) -> Deflate {
+        let mut d = Deflate::new(level, false, 15);
+        d.set_level_table(crate::LevelTable::Dense).unwrap();
+        d
+    }
+
+    // Both inputs hold three bytes that the compressor has not indexed itself, at a position where
+    // the earlier data left an index entry for them. Using that entry gives valid output, but not
+    // the output that a new stream gives.
+
+    #[test]
+    fn dense_reset_and_full_flush_forget_the_3_byte_table() {
+        let earlier = b"0123456789zzyyxxwwijQ123";
+        let input = b"abcdefghijabcdefghijQ--------ijQz";
+        let expect = dense_deflate(&mut new_dense(2), input, DeflateFlush::Finish);
+
+        let mut d = new_dense(2);
+        dense_deflate(&mut d, earlier, DeflateFlush::FullFlush);
+        let after_flush = dense_deflate(&mut d, input, DeflateFlush::Finish);
+        assert_eq!(after_flush, expect, "full flush");
+
+        d.reset();
+        dense_deflate(&mut d, earlier, DeflateFlush::Finish);
+        d.reset();
+        let after_reset = dense_deflate(&mut d, input, DeflateFlush::Finish);
+        assert_eq!(after_reset, expect, "reset");
+    }
+
+    #[test]
+    fn dense_reset_before_a_dictionary_forgets_the_3_byte_table() {
+        let dictionary = b"the quick brown fox jumps over";
+        let input = b"quiz foxy juma";
+        let mut d = new_dense(6);
+        d.set_dictionary(dictionary).unwrap();
+        let expect = dense_deflate(&mut d, input, DeflateFlush::Finish);
+
+        let mut d = new_dense(6);
+        dense_deflate(&mut d, dictionary, DeflateFlush::Finish);
+        d.reset();
+        d.set_dictionary(dictionary).unwrap();
+        assert_eq!(dense_deflate(&mut d, input, DeflateFlush::Finish), expect);
+    }
+
     #[test]
     fn dense_level_one_is_in_effect_and_smaller() {
         let data = mixed_data(200_000);

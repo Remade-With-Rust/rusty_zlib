@@ -1730,7 +1730,7 @@ impl State<'_> {
                                     if have == 0 {
                                         save!();
                                         mode = Mode::Bad;
-                                        break 'label self.bad("invalid bit length repeat ");
+                                        break 'label self.bad("invalid bit length repeat\0");
                                     }
 
                                     let len = self.lens[have - 1];
@@ -1740,7 +1740,7 @@ impl State<'_> {
                                     if have + copy > total {
                                         save!();
                                         mode = Mode::Bad;
-                                        break 'label self.bad("invalid bit length repeat ");
+                                        break 'label self.bad("invalid bit length repeat\0");
                                     }
 
                                     self.lens[have..][..copy].fill(len);
@@ -1755,7 +1755,7 @@ impl State<'_> {
                                     if have + copy > total {
                                         save!();
                                         mode = Mode::Bad;
-                                        break 'label self.bad("invalid bit length repeat ");
+                                        break 'label self.bad("invalid bit length repeat\0");
                                     }
 
                                     self.lens[have..][..copy].fill(0);
@@ -1770,7 +1770,7 @@ impl State<'_> {
                                     if have + copy > total {
                                         save!();
                                         mode = Mode::Bad;
-                                        break 'label self.bad("invalid bit length repeat ");
+                                        break 'label self.bad("invalid bit length repeat\0");
                                     }
 
                                     self.lens[have..][..copy].fill(0);
