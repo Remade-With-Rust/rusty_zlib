@@ -74,6 +74,8 @@ pub struct Inflate {
     inner: crate::c_api::z_stream,
     total_in: u64,
     total_out: u64,
+    /// The window lacks output of `decompress_vec_after`.
+    window_behind: bool,
 }
 
 // SAFETY: `Inflate` exclusively owns its state and uses a thread-safe default allocator.
@@ -149,6 +151,7 @@ impl Inflate {
             inner,
             total_in: 0,
             total_out: 0,
+            window_behind: false,
         }
     }
 
@@ -162,6 +165,7 @@ impl Inflate {
 
         self.total_in = 0;
         self.total_out = 0;
+        self.window_behind = false;
 
         crate::inflate::reset_with_config(self.stream(), config);
     }
@@ -172,6 +176,7 @@ impl Inflate {
     pub(crate) fn reset_keep_config(&mut self) {
         self.total_in = 0;
         self.total_out = 0;
+        self.window_behind = false;
 
         crate::inflate::reset(self.stream());
     }
@@ -199,21 +204,49 @@ impl Inflate {
         output: &mut [MaybeUninit<u8>],
         flush: InflateFlush,
     ) -> Result<Status, InflateError> {
+        if self.window_behind {
+            // Only after a panic between `decompress_vec_after` and `extend_window`.
+            return Err(InflateError::StreamError);
+        }
+
+        // SAFETY: the pointer and length are those of a slice.
+        unsafe { self.run(input, output.as_mut_ptr().cast(), output.len(), None, flush) }
+    }
+
+    /// # Safety
+    ///
+    /// `room` bytes at `next_out` must be writable. With a `history`, that many bytes before
+    /// `next_out` must be initialized and part of the same allocation, with a pointer that may
+    /// access both.
+    unsafe fn run(
+        &mut self,
+        input: &[u8],
+        next_out: *mut u8,
+        room: usize,
+        history: Option<usize>,
+        flush: InflateFlush,
+    ) -> Result<Status, InflateError> {
         // Limit the length of the input and output to the maximum value of a c_uint. For larger
         // inputs, this will either complete or signal that more input and output is needed. The
         // caller should be able to handle this regardless.
         self.inner.avail_in = Ord::min(input.len(), c_uint::MAX as usize) as c_uint;
-        self.inner.avail_out = Ord::min(output.len(), c_uint::MAX as usize) as c_uint;
+        self.inner.avail_out = Ord::min(room, c_uint::MAX as usize) as c_uint;
 
         // This cast_mut is unfortunate, that is just how the types are.
         self.inner.next_in = input.as_ptr().cast_mut();
-        self.inner.next_out = output.as_mut_ptr().cast();
+        self.inner.next_out = next_out;
 
         let start_in = self.inner.next_in;
         let start_out = self.inner.next_out;
 
-        // SAFETY: the inflate state was properly initialized.
-        let ret = unsafe { crate::inflate::inflate(self.stream(), flush) };
+        let stream = self.stream();
+        // SAFETY: the inflate state was properly initialized; the caller vouches for the output.
+        let ret = unsafe {
+            match history {
+                None => crate::inflate::inflate(stream, flush),
+                Some(history) => crate::inflate::inflate_after(stream, flush, history),
+            }
+        };
 
         self.total_in += (self.inner.next_in as usize - start_in as usize) as u64;
         self.total_out += (self.inner.next_out as usize - start_out as usize) as u64;
@@ -247,31 +280,62 @@ impl Inflate {
         output: &mut alloc::vec::Vec<u8>,
         flush: InflateFlush,
     ) -> Result<Status, InflateError> {
-        let max_len = output.capacity();
-        self.decompress_vec_limited(input, output, max_len, flush)
-    }
-
-    /// [`Inflate::decompress_vec`], but stops when `output` is `max_len` bytes long, also when
-    /// the vector has room for more.
-    #[cfg(any(feature = "rust-allocator", feature = "c-allocator"))]
-    pub(crate) fn decompress_vec_limited(
-        &mut self,
-        input: &[u8],
-        output: &mut alloc::vec::Vec<u8>,
-        max_len: usize,
-        flush: InflateFlush,
-    ) -> Result<Status, InflateError> {
         let len = output.len();
         let before = self.total_out;
-        let spare = output.spare_capacity_mut();
-        let room = Ord::min(spare.len(), max_len.saturating_sub(len));
-        let result = self.decompress_uninit(input, &mut spare[..room], flush);
+        let result = self.decompress_uninit(input, output.spare_capacity_mut(), flush);
         let written = (self.total_out - before) as usize;
         // SAFETY: inflate initialised exactly the first `written` bytes of the spare capacity
         // (`total_out` advanced by the bytes it wrote through `next_out`), and `written` is at
         // most the spare capacity it was given. This holds on error too: those bytes were written.
         unsafe { output.set_len(len + written) };
         result
+    }
+
+    /// [`Inflate::decompress_vec`] for output that stays in `output`: matches read it there, which
+    /// saves copying it to the window at the end of every call. It also stops when `output` is
+    /// `max_len` bytes long.
+    ///
+    /// `output[start..]` must be all that this stream produced since the window was last up to
+    /// date, or the result is wrong. Pass it to [`Inflate::extend_window`] before any other method
+    /// decompresses more of this stream.
+    #[cfg(any(feature = "rust-allocator", feature = "c-allocator"))]
+    pub(crate) fn decompress_vec_after(
+        &mut self,
+        input: &[u8],
+        output: &mut alloc::vec::Vec<u8>,
+        start: usize,
+        max_len: usize,
+        flush: InflateFlush,
+    ) -> Result<Status, InflateError> {
+        let len = output.len();
+        let before = self.total_out;
+        let room = Ord::min(output.capacity(), max_len).saturating_sub(len);
+        let history = len.checked_sub(start).expect("start is in the output");
+        if self.window_behind && history == 0 {
+            return Err(InflateError::StreamError); // see `decompress_uninit`
+        }
+        // SAFETY: `len` is at most the capacity, so the pointer is in bounds; it comes from the
+        // whole vector. After it are `capacity - len >= room` writable bytes, and before it `len
+        // >= history` initialized ones.
+        let result = unsafe {
+            let next_out = output.as_mut_ptr().add(len);
+            self.run(input, next_out, room, Some(history), flush)
+        };
+        let written = (self.total_out - before) as usize;
+        self.window_behind |= written != 0;
+        // SAFETY: as in `decompress_vec`.
+        unsafe { output.set_len(len + written) };
+        result
+    }
+
+    /// Give the window what [`Inflate::decompress_vec_after`] produced.
+    #[cfg(any(feature = "rust-allocator", feature = "c-allocator"))]
+    pub(crate) fn extend_window(&mut self, output: &[u8]) {
+        // Nothing to give does not repair a window that is behind.
+        if !output.is_empty() {
+            crate::inflate::extend_window(self.stream(), output);
+            self.window_behind = false;
+        }
     }
 
     /// Turn checksum validation (Adler-32 for zlib, CRC-32 for gzip) on or off for this stream

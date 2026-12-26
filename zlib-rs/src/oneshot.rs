@@ -155,7 +155,7 @@ fn decompress(mut input: &[u8], zlib: bool, limit: usize) -> Result<Vec<u8>, Dec
         // The vector may have more room than was asked for; `capacity` is what counts.
         let before = inflate.total_in();
         let result =
-            inflate.decompress_vec_limited(input, &mut output, capacity, InflateFlush::Finish);
+            inflate.decompress_vec_after(input, &mut output, 0, capacity, InflateFlush::Finish);
         let consumed = (inflate.total_in() - before) as usize;
         input = &input[consumed..];
 
@@ -175,6 +175,7 @@ fn decompress(mut input: &[u8], zlib: bool, limit: usize) -> Result<Vec<u8>, Dec
             capacity = capacity.saturating_mul(2).min(limit);
         } else {
             // Exactly at the limit, and the stream has not ended. See if another byte follows.
+            inflate.extend_window(&output);
             let result = inflate.decompress(input, &mut [0u8; 1], InflateFlush::Finish);
             break match result {
                 _ if inflate.total_out() > output.len() as u64 => {

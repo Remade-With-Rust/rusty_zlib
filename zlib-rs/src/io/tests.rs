@@ -419,6 +419,46 @@ fn read_to_end_keeps_what_came_before_an_error() {
 }
 
 #[test]
+fn read_to_end_does_not_let_a_gzip_member_refer_to_the_one_before() {
+    let first = gzip(&sample(1000));
+    // One block with fixed codes that starts with a match of length 3 at distance 1.
+    let second = [&first[..10], &[0x03, 0x02, 0x00], &[0; 300]].concat();
+    let mut out = Vec::new();
+    let file = [&first[..], &second[..]].concat();
+    let e = bufread::MultiGzDecoder::new(&file[..]).read_to_end(&mut out);
+    assert_eq!(
+        e.unwrap_err().to_string(),
+        "corrupt deflate stream: invalid distance too far back"
+    );
+    assert!(out == sample(1000));
+}
+
+#[test]
+fn a_reader_that_panics_does_not_lead_to_wrong_data() {
+    struct Panics<'a>(&'a [u8], u32);
+    impl Read for Panics<'_> {
+        fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+            self.1 += 1;
+            assert_ne!(self.1, 3, "this panic is part of the test");
+            let n = dst.len().min(5000);
+            self.0.read(&mut dst[..n])
+        }
+    }
+
+    let z = zlib(&sample(100_000));
+    let mut d = read::ZlibDecoder::new(Panics(&z, 0));
+    let mut out = Vec::new();
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = d.read_to_end(&mut out);
+    }));
+    assert!(caught.is_err());
+    // The window misses the output so far, so the stream cannot go on.
+    assert!(d.read_to_end(&mut Vec::new()).is_err());
+    assert!(d.read_to_end(&mut Vec::with_capacity(100)).is_err());
+    assert!(d.read(&mut [0; 100]).is_err());
+}
+
+#[test]
 fn read_to_string_matches_the_default_method() {
     let text = "h\u{e9}llo w\u{f6}rld ".repeat(3000);
     let latin1 = [text.as_bytes(), b"\xe9"].concat();

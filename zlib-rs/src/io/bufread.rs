@@ -50,30 +50,43 @@ impl<R: BufRead> Decoder<R> {
     /// It grows `out` the same way. After an error, `out` holds everything decompressed before it.
     fn read_to_end(&mut self, out: &mut Vec<u8>) -> io::Result<usize> {
         let (start_len, start_capacity) = (out.len(), out.capacity());
-        loop {
+        // Where the output starts that is only in `out` and not in the window of `inflate`.
+        let mut start = out.len();
+        let result = loop {
             let result = if out.capacity() - out.len() >= PROBE_SIZE {
-                self.read_with(|inflate, input, flush| inflate.decompress_vec(input, out, flush))
+                self.read_with(|inflate, input, flush| {
+                    if inflate.total_out() == 0 {
+                        start = out.len(); // a gzip member does not refer to the one before it
+                    }
+                    inflate.decompress_vec_after(input, out, start, usize::MAX, flush)
+                })
             } else if out.capacity() == start_capacity {
                 // The caller may have reserved exactly enough, so see if anything follows first.
+                self.inflate.extend_window(&out[start..]);
                 let mut probe = [0; PROBE_SIZE];
                 let result = self.read(&mut probe);
                 if let Ok(n) = result {
                     out.extend_from_slice(&probe[..n]);
                 }
+                start = out.len();
                 result
+            } else if out.try_reserve(PROBE_SIZE).is_err() {
+                break Err(io::ErrorKind::OutOfMemory.into());
             } else {
-                out.try_reserve(PROBE_SIZE)
-                    .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
                 continue;
             };
 
             match result {
-                Ok(0) => return Ok(out.len() - start_len),
+                Ok(0) => break Ok(out.len() - start_len),
                 Ok(_) => {}
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(e),
+                Err(e) => break Err(e),
             }
+        };
+        if self.position != Position::Done {
+            self.inflate.extend_window(&out[start..]);
         }
+        result
     }
 
     /// `Read::read_to_string` on top of [`Self::read_to_end`]. As with the default method, `out`
