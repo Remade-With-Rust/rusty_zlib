@@ -151,6 +151,7 @@ fn deflate_medium_help<const EARLY_EXIT: bool>(
 }
 
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(test, derive(PartialEq))]
 struct Match {
     match_start: usize,
     match_length: usize,
@@ -254,6 +255,7 @@ fn insert_match(state: &mut State, lookahead: usize, m: Match) {
     }
 }
 
+/// Give the end of the current match to the next one, when that leaves at most a literal of it.
 #[inline(always)]
 fn fizzle_matches(window: &[u8], max_dist: usize, current: &mut Match, next: &mut Match) {
     /* step zero: sanity checks */
@@ -262,73 +264,157 @@ fn fizzle_matches(window: &[u8], max_dist: usize, current: &mut Match, next: &mu
         return;
     }
 
-    if current.match_length > 1 + next.match_start {
+    // A shorter move than this one is never used, so settle this one before anything else.
+    let needed = current.match_length - 1;
+
+    if needed > next.match_start || needed > next.strstart {
         return;
     }
-
-    if current.match_length > 1 + next.strstart {
-        return;
-    }
-
-    // Both offsets are non-negative after the checks above. Only the first byte of each is
-    // read, so fetch those bytes directly instead of building two tail slices.
-    let m = (next.match_start + 1) - current.match_length;
-    let orig = (next.strstart + 1) - current.match_length;
 
     /* quick exit check.. if this fails then don't bother with anything else */
-    if window[m] != window[orig] {
+    if window[next.match_start - needed] != window[next.strstart - needed] {
         return;
     }
 
-    fizzle_walk(window, max_dist, current, next);
+    let moved = fizzle_length(window, max_dist, needed, next);
+    if moved != 0 {
+        current.match_length -= moved;
+        next.orgstart += 1;
+        next.strstart -= moved;
+        next.match_start -= moved;
+        next.match_length += moved;
+    }
 }
 
+/// How far the start of the next match can move to the left: `needed`, one more, or 0 when it
+/// cannot move that far.
 // Out of line on purpose: few pairs of matches get past the quick exit check, and inlined this
 // takes registers from the main loop.
 #[inline(never)]
-fn fizzle_walk(window: &[u8], max_dist: usize, current: &mut Match, next: &mut Match) {
-    /* step one: try to move the "next" match to the left as much as possible */
-    let limit = next.strstart.saturating_sub(max_dist);
+fn fizzle_length(window: &[u8], max_dist: usize, needed: usize, next: &Match) -> usize {
+    let (match_start, strstart) = (next.match_start, next.strstart);
 
-    let mut c = *current;
-    let mut n = *next;
+    // The match stays within the window and `max_dist`, does not reach window index 0, and is
+    // at most 256 long.
+    let limit = strstart.saturating_sub(max_dist);
+    let max_moved = (strstart - limit)
+        .min(match_start.saturating_sub(1))
+        .min(256usize.saturating_sub(next.match_length));
 
-    let m = &window[..n.match_start];
-    let orig = &window[..n.strstart];
-
-    let mut m = m.iter().rev();
-    let mut orig = orig.iter().rev();
-
-    let mut changed = 0;
-
-    while m.next() == orig.next() {
-        if c.match_length < 1 {
-            break;
-        }
-        if n.strstart <= limit {
-            break;
-        }
-        if n.match_length >= 256 {
-            break;
-        }
-        if n.match_start <= 1 {
-            break;
-        }
-
-        n.strstart -= 1;
-        n.match_start -= 1;
-        n.match_length += 1;
-        c.match_length -= 1;
-        changed += 1;
+    if needed > max_moved {
+        return 0;
     }
 
-    if changed == 0 {
-        return;
+    let m = &window[match_start - needed..match_start];
+    let orig = &window[strstart - needed..strstart];
+    if m.iter().zip(orig).any(|(a, b)| a != b) {
+        return 0;
     }
 
-    if c.match_length <= 1 && n.match_length != 2 {
-        n.orgstart += 1;
-        *current = c;
-        *next = n;
+    // The last byte of the current match may join as well, which leaves nothing of it.
+    let more =
+        needed < max_moved && window[match_start - needed - 1] == window[strstart - needed - 1];
+
+    needed + more as usize
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The byte at a time original of `fizzle_length`, as the oracle.
+    fn fizzle_walk(window: &[u8], max_dist: usize, current: &mut Match, next: &mut Match) {
+        /* step one: try to move the "next" match to the left as much as possible */
+        let limit = next.strstart.saturating_sub(max_dist);
+
+        let mut c = *current;
+        let mut n = *next;
+
+        let m = &window[..n.match_start];
+        let orig = &window[..n.strstart];
+
+        let mut m = m.iter().rev();
+        let mut orig = orig.iter().rev();
+
+        let mut changed = 0;
+
+        while m.next() == orig.next() {
+            if c.match_length < 1 {
+                break;
+            }
+            if n.strstart <= limit {
+                break;
+            }
+            if n.match_length >= 256 {
+                break;
+            }
+            if n.match_start <= 1 {
+                break;
+            }
+
+            n.strstart -= 1;
+            n.match_start -= 1;
+            n.match_length += 1;
+            c.match_length -= 1;
+            changed += 1;
+        }
+
+        if changed == 0 {
+            return;
+        }
+
+        if c.match_length <= 1 && n.match_length != 2 {
+            n.orgstart += 1;
+            *current = c;
+            *next = n;
+        }
+    }
+
+    #[test]
+    fn fizzle_equals_the_walk() {
+        const LEN: usize = 600;
+
+        let mut seed = 1u32;
+        let mut random = |below: usize| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as usize % below
+        };
+
+        let (mut moved, mut refused) = (0, 0);
+        for round in 0..20_000 {
+            // Few different bytes, so that long and short common ends both happen.
+            let zeros = [1, 2, 8, 64][round % 4];
+            let mut window = [0u8; LEN];
+            window.fill_with(|| (random(zeros) == 1) as u8);
+
+            let strstart = 1 + random(LEN - 1);
+            let current_length = random(Ord::min(strstart, 258) + 1);
+            let current = Match {
+                match_length: current_length,
+                ..Match::literal(strstart - current_length)
+            };
+            let next = Match {
+                match_start: random(strstart),
+                match_length: WANT_MIN_MATCH + random(255),
+                ..Match::literal(strstart)
+            };
+            let max_dist = [LEN, 250, 20][round % 3];
+
+            let (mut c1, mut n1) = (current, next);
+            fizzle_matches(&window, max_dist, &mut c1, &mut n1);
+
+            let (mut c2, mut n2) = (current, next);
+            if current_length > 1 && current_length <= 1 + next.match_start {
+                fizzle_walk(&window, max_dist, &mut c2, &mut n2);
+            }
+
+            assert_eq!((c1, n1), (c2, n2), "from {current:?} {next:?}");
+            if n1 == next {
+                refused += 1;
+            } else {
+                moved += 1;
+            }
+        }
+        assert!(moved > 100 && refused > 100, "{moved} {refused}");
     }
 }
