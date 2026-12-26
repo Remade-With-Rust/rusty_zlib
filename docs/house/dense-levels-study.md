@@ -13,7 +13,8 @@ measured through flate2 (`bench/flatecmp`) on three inputs:
 - **p12**: 163 streams of 12.8 KB.
 - **k4**: 512 streams of 4 KiB.
 
-p12 and k4 cover the corpus's first 2 MiB, which is English text. Speed comes from pinned ABBA
+p12 and k4 cover the corpus's first 2 MiB: an OpenOffice library and a chemistry database.
+(Corrected 2026-12-26: this and other notes called it English text.) Speed comes from pinned ABBA
 against miniz_oxide 0.9.1 at the same level (N=8-10).
 
 ## Where the size gaps come from

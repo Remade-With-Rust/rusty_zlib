@@ -168,7 +168,37 @@ reported as invalid, where flate2 reports an unexpected end.
 A zopfli-grade level, marked optional in the issue, is not included: no app calls zopfli. It only
 comes in through the `zip` crate.
 
-TIMING_RESULT
+**Speed campaign.** Five veins, 16 changes, each its own commit with its counts and what was refuted on
+the way. Output is byte-identical everywhere, dense levels included.
+
+| # | Vein | Changes |
+|---|---|---|
+| 32 | `deflate_medium` (levels 3-6) | one body per level class with its state in hand between refills; a short round for literals; `fizzle_matches` compares only the bytes a move needs |
+| 33 | match search | end-of-match pointers made only where they are used; `usize` positions along the chain; one bounds check for the current string |
+| 34 | block writing, level 1, setup | bit buffer and output position in locals (`deflate_quick`, `compress_block`); merged code tables per block; window and `prev` initialised only as far as the input reaches |
+| 35 | decoding | Huffman tables built by doubling; code-length table of 128 entries, not 1332; `read_to_end` and `decompress_to_vec` write into spare capacity and resolve matches in the output, with no window copy |
+| 36 | dense levels | one walk per match body for both hash tables; each position's bytes loaded once |
+
+Instructions (callgrind, `bench/cg.sh`), before to after: level 6 -23.8% on mixed files, -18.9% on PNG
+data, -40.5% on incompressible data; level 3 -20.3%; level 9 -12.1%; level 1 -7.2%; 4 KiB streams at
+level 6 -29.7%; dense level 6 -22.7%; `ZlibDecoder::read_to_end` -11.5%. No workload of 22 got worse.
+Clearing memory counts per byte there, so the small-stream figures overstate the time.
+
+By the clock (`bench/versus`, in-process, 25 rounds, same code against itself within 5%), against
+0.1.5: level 6 1.19x mixed, 1.15x PNG, 1.30x incompressible, 1.20x on 4 KiB streams; level 1 1.05-1.31x;
+level 9 1.02-1.09x; decoding 1.00-1.14x. Against zlib-rs 0.6.9 every row is at least level. This closes
+the loss that remade_ffmpeg_rs reported in 0.1.4 (levels 4-9 on compressed data, about 2% behind
+zlib-rs): level 4 now 1.31x, level 6 1.27x, level 9 1.02x. Behind miniz_oxide in one row: level 1 on
+incompressible data, 0.80x.
+
+**Bugs fixed.**
+
+| # | Bug | Affects |
+|---|---|---|
+| 37 | After `reset`, a full flush, a large dictionary or a switch from level 0, the dense levels could still use positions from the earlier data: valid output, but not the output of a new compressor | 0.1.4, 0.1.5, dense levels only |
+| 38 | `deflateTune` with a chain limit of 0 overflowed in builds with overflow checks | all versions; release builds wrapped, as in C |
+| 39 | CI: Miri and clippy failed since 0.1.2 without anyone looking | no users |
+
 
 ## Gates (portfolio.md §2), Library kind
 
