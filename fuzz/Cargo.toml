@@ -120,3 +120,9 @@ name = "fdeflate_compat"
 path = "fuzz_targets/fdeflate_compat.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "reader_writer"
+path = "fuzz_targets/reader_writer.rs"
+test = false
+doc = false

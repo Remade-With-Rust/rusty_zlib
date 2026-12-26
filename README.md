@@ -22,6 +22,47 @@ rusty_zlib = "0.1"
 use rusty_zlib::{compress_bound, compress_slice, DeflateConfig, ReturnCode};
 ```
 
+### Replacing flate2
+
+rusty_zlib has reader and writer types with flate2's names and shapes, so for most callers the
+move is a change of `use` lines:
+
+```rust
+use rusty_zlib::{read::ZlibDecoder, write::ZlibEncoder, Compression};
+use std::io::{Read, Write};
+
+let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+encoder.write_all(b"hello")?;
+let compressed = encoder.finish()?;
+
+let mut text = String::new();
+ZlibDecoder::new(&compressed[..]).read_to_string(&mut text)?;
+assert_eq!(text, "hello");
+```
+
+- `read` and `bufread`: `DeflateDecoder`, `ZlibDecoder`, `GzDecoder`, `MultiGzDecoder`. The
+  `bufread` ones leave everything after the stream in the reader.
+- `write`: `DeflateEncoder`, `ZlibEncoder`, `GzEncoder`, and the four decoders.
+- `Compression` and `Crc`.
+- flate2's `Decompress` and `Compress` are [`Inflate`] and [`Deflate`] here, with `InflateFlush` and
+  `DeflateFlush`.
+
+The compressed bytes are the same as flate2's on its `zlib-rs` backend; coming from its default
+`miniz_oxide` backend they differ. Not included: `GzBuilder`, `GzHeader` and the encoders that are
+readers. `bench/flate2-diff` compares the two crates on real files.
+
+For data in memory there are one-shot helpers. Use a limit for input you do not trust, because a
+small file can decompress to a thousand times its size:
+
+```rust
+use rusty_zlib::{compress_to_vec_zlib, decompress_to_vec_zlib_with_limit, DecompressErrorKind};
+
+let compressed = compress_to_vec_zlib(&[0; 1_000_000], 6);
+let error = decompress_to_vec_zlib_with_limit(&compressed, 10_000).unwrap_err();
+assert_eq!(error.kind, DecompressErrorKind::LimitExceeded);
+assert_eq!(error.output.len(), 10_000);
+```
+
 ### Using it under flate2 (no code changes)
 
 flate2's `zlib-rs` backend depends on `zlib-rs ^0.6`. The repo carries an unpublished shim,
@@ -30,10 +71,10 @@ rusty_zlib. One line in your workspace root switches flate2 over:
 
 ```toml
 [patch.crates-io]
-zlib-rs = { git = "https://github.com/Remade-With-Rust/rusty_zlib", tag = "v0.1.5" }
+zlib-rs = { git = "https://github.com/Remade-With-Rust/rusty_zlib", tag = "v0.1.6" }
 # Only if you also depend on rusty_zlib directly: patch it to the same tag, or Cargo
 # links two copies (the shim uses rusty_zlib by path inside the git repository).
-rusty_zlib = { git = "https://github.com/Remade-With-Rust/rusty_zlib", tag = "v0.1.5" }
+rusty_zlib = { git = "https://github.com/Remade-With-Rust/rusty_zlib", tag = "v0.1.6" }
 ```
 
 Check it took with `cargo tree -e normal,features -i rusty_zlib`. Cargo ignores a patch that

@@ -32,6 +32,42 @@ fn crc32_braid(start: u32, buf: &[u8]) -> u32 {
     braid::crc32_braid::<5>(start, buf)
 }
 
+/// A running CRC-32 that also counts its bytes, the same shape as flate2's `Crc`
+/// (house delta, rusty_zlib).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Crc {
+    sum: u32,
+    amount: u32,
+}
+
+impl Crc {
+    /// The CRC of no data.
+    pub const fn new() -> Self {
+        Self { sum: 0, amount: 0 }
+    }
+
+    /// The CRC of all data so far.
+    pub const fn sum(&self) -> u32 {
+        self.sum
+    }
+
+    /// The number of bytes so far, modulo 2^32 as in the gzip trailer.
+    pub const fn amount(&self) -> u32 {
+        self.amount
+    }
+
+    /// Add `data`.
+    pub fn update(&mut self, data: &[u8]) {
+        self.sum = crc32(self.sum, data);
+        self.amount = self.amount.wrapping_add(data.len() as u32);
+    }
+
+    /// Start over.
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+}
+
 pub fn get_crc_table() -> &'static [u32; 256] {
     braid::get_crc_table()
 }

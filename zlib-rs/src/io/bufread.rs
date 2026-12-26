@@ -1,0 +1,192 @@
+//! Decoders that read from a [`BufRead`].
+//!
+//! They consume exactly the compressed stream and nothing after it, so whatever follows the stream
+//! (a ZIP data descriptor, the next section of a file) is still there in the reader afterwards.
+
+use std::fmt;
+use std::io::{self, BufRead, Read};
+
+use super::{after_stream_end, corrupt, trailer_mismatch, truncated, Position};
+use crate::{Inflate, InflateFlush, Status};
+
+pub(super) struct Decoder<R> {
+    inner: R,
+    inflate: Inflate,
+    position: Position,
+    gzip: bool,
+    multi: bool,
+    total_in: u64,
+    total_out: u64,
+}
+
+impl<R> Decoder<R> {
+    fn new(inner: R, inflate: Inflate, gzip: bool, multi: bool) -> Self {
+        Self {
+            inner,
+            inflate,
+            position: Position::InStream,
+            gzip,
+            multi,
+            total_in: 0,
+            total_out: 0,
+        }
+    }
+}
+
+impl<R: BufRead> Decoder<R> {
+    fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+        if dst.is_empty() {
+            return Ok(0);
+        }
+
+        while self.position != Position::Done {
+            let input = self.inner.fill_buf()?;
+            let eof = input.is_empty();
+
+            if self.position == Position::BetweenMembers {
+                if eof {
+                    self.position = Position::Done;
+                    break;
+                }
+                self.inflate.reset_keep_config();
+                self.position = Position::InStream;
+            }
+
+            let flush = if eof {
+                InflateFlush::Finish
+            } else {
+                InflateFlush::NoFlush
+            };
+            let (before_in, before_out) = (self.inflate.total_in(), self.inflate.total_out());
+            let result = self.inflate.decompress(input, dst, flush);
+            let consumed = (self.inflate.total_in() - before_in) as usize;
+            let produced = (self.inflate.total_out() - before_out) as usize;
+
+            self.inner.consume(consumed);
+            self.total_in += consumed as u64;
+            self.total_out += produced as u64;
+
+            match result {
+                Ok(Status::StreamEnd) => self.position = after_stream_end(self.multi),
+                Ok(_) if produced == 0 && eof => return Err(truncated()),
+                Ok(_) => {}
+                // The data is complete and only its checksum is wrong. For gzip, flate2 hands over
+                // the data first and reports this on the next read, so that a damaged file can be
+                // salvaged. The error state is kept, so the next `decompress` returns it again.
+                Err(_) if self.gzip && produced != 0 && trailer_mismatch(&self.inflate) => {}
+                Err(error) => return Err(corrupt(&self.inflate, error)),
+            }
+
+            // `Ok(0)` means end of file to the caller, so only return it when that is true.
+            if produced != 0 {
+                return Ok(produced);
+            }
+        }
+
+        Ok(0)
+    }
+}
+
+macro_rules! decoder {
+    ($(#[$doc:meta])* $name:ident, $inflate:expr, $gzip:expr, $multi:expr) => {
+        $(#[$doc])*
+        pub struct $name<R>(Decoder<R>);
+
+        impl<R: BufRead> $name<R> {
+            /// Decompress what `inner` gives. Nothing is read until the first `read`.
+            pub fn new(inner: R) -> Self {
+                Self(Decoder::new(inner, $inflate, $gzip, $multi))
+            }
+        }
+
+        impl<R> $name<R> {
+            /// The underlying reader.
+            pub fn get_ref(&self) -> &R {
+                &self.0.inner
+            }
+
+            /// The underlying reader. Reading from it directly loses compressed data.
+            pub fn get_mut(&mut self) -> &mut R {
+                &mut self.0.inner
+            }
+
+            /// Give the underlying reader back.
+            pub fn into_inner(self) -> R {
+                self.0.inner
+            }
+
+            /// Compressed bytes consumed so far.
+            pub fn total_in(&self) -> u64 {
+                self.0.total_in
+            }
+
+            /// Decompressed bytes produced so far.
+            pub fn total_out(&self) -> u64 {
+                self.0.total_out
+            }
+        }
+
+        impl<R: BufRead> Read for $name<R> {
+            fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+                self.0.read(dst)
+            }
+        }
+
+        impl<R: fmt::Debug> fmt::Debug for $name<R> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_struct(stringify!($name))
+                    .field("inner", &self.0.inner)
+                    .field("total_in", &self.0.total_in)
+                    .field("total_out", &self.0.total_out)
+                    .finish()
+            }
+        }
+    };
+}
+
+decoder!(
+    /// Decompresses a raw deflate stream, as found in ZIP entries.
+    DeflateDecoder,
+    Inflate::new(false, 15),
+    false,
+    false
+);
+decoder!(
+    /// Decompresses a zlib stream and verifies its checksum.
+    ZlibDecoder,
+    Inflate::new(true, 15),
+    false,
+    false
+);
+decoder!(
+    /// Decompresses the first member of a gzip file and verifies its checksum and length.
+    ///
+    /// Most gzip files have one member. Use [`MultiGzDecoder`] to read them all.
+    GzDecoder,
+    Inflate::new(true, 16 + 15),
+    true,
+    false
+);
+decoder!(
+    /// Decompresses every member of a gzip file, as `gunzip` does, and verifies each one's
+    /// checksum and length. Anything other than another member after a member is an error.
+    MultiGzDecoder,
+    Inflate::new(true, 16 + 15),
+    true,
+    true
+);
+
+impl<R: BufRead> DeflateDecoder<R> {
+    /// Decompress with an [`Inflate`] that was set up by the caller.
+    pub fn new_with_decompress(inner: R, inflate: Inflate) -> Self {
+        Self(Decoder::new(inner, inflate, false, false))
+    }
+}
+
+impl<R: BufRead> ZlibDecoder<R> {
+    /// Decompress with an [`Inflate`] that was set up by the caller, for example one that does
+    /// not validate the checksum.
+    pub fn new_with_decompress(inner: R, inflate: Inflate) -> Self {
+        Self(Decoder::new(inner, inflate, false, false))
+    }
+}

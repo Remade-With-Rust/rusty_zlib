@@ -150,6 +150,26 @@ disco-ontology, which must match Python byte for byte.
 The default (zlib-ng) path is untouched: `bench/upstream-diff` still reports
 6,336 identical cases.
 
+### 0.1.6: readers, writers and one-shot helpers (2026-12-26)
+
+Issue #2: what the Freehold apps needed to drop flate2. The scope comes from a count of every flate2
+use in their repositories, which also turned up `bufread`, the decoders that are writers, and `Crc`.
+
+| # | Change | Why |
+|---|---|---|
+| 28 | `read`, `bufread` and `write` modules, `Compression`, `Crc` (`std`; no `unsafe`) | drop-in for flate2's types |
+| 29 | `decompress_to_vec`, `decompress_to_vec_zlib`, both `_with_limit`, `compress_to_vec`, `compress_to_vec_zlib` (`alloc`; no `unsafe`) | output size need not be known. The limit is exact, no more than it is ever requested from the allocator, and an error carries the bytes decompressed so far. |
+| 30 | `bench/flate2-diff`: against flate2 1.1.11 on its zlib-rs backend, on real files | decode: 189,460 cases on 11,883 streams (PNG, PDF, ZIP, gzip; whole, cut short, with flipped bits), same data and same `ErrorKind`. Encode: 38,900 cases, levels 0-9, three formats, various write sizes and flushes, same bytes. |
+| 31 | fuzz target `reader_writer` | FUZZ_RESULT |
+
+One known difference from flate2: gzip input shorter than a header (10 bytes) that is not gzip is
+reported as invalid, where flate2 reports an unexpected end.
+
+A zopfli-grade level, marked optional in the issue, is not included: no app calls zopfli. It only
+comes in through the `zip` crate.
+
+TIMING_RESULT
+
 ## Gates (portfolio.md §2), Library kind
 
 | Gate | Status | Note |

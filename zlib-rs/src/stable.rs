@@ -166,6 +166,16 @@ impl Inflate {
         crate::inflate::reset_with_config(self.stream(), config);
     }
 
+    /// Get ready for another stream of the same format, for the next member of a gzip file.
+    /// [`Inflate::reset`] can only choose between zlib and raw deflate.
+    #[cfg(feature = "std")]
+    pub(crate) fn reset_keep_config(&mut self) {
+        self.total_in = 0;
+        self.total_out = 0;
+
+        crate::inflate::reset(self.stream());
+    }
+
     /// Decompress `input` and write all decompressed bytes into `output`,
     /// with `flush` defining some details about this.
     pub fn decompress(
@@ -237,9 +247,25 @@ impl Inflate {
         output: &mut alloc::vec::Vec<u8>,
         flush: InflateFlush,
     ) -> Result<Status, InflateError> {
+        let max_len = output.capacity();
+        self.decompress_vec_limited(input, output, max_len, flush)
+    }
+
+    /// [`Inflate::decompress_vec`], but stops when `output` is `max_len` bytes long, also when
+    /// the vector has room for more.
+    #[cfg(any(feature = "rust-allocator", feature = "c-allocator"))]
+    pub(crate) fn decompress_vec_limited(
+        &mut self,
+        input: &[u8],
+        output: &mut alloc::vec::Vec<u8>,
+        max_len: usize,
+        flush: InflateFlush,
+    ) -> Result<Status, InflateError> {
         let len = output.len();
         let before = self.total_out;
-        let result = self.decompress_uninit(input, output.spare_capacity_mut(), flush);
+        let spare = output.spare_capacity_mut();
+        let room = Ord::min(spare.len(), max_len.saturating_sub(len));
+        let result = self.decompress_uninit(input, &mut spare[..room], flush);
         let written = (self.total_out - before) as usize;
         // SAFETY: inflate initialised exactly the first `written` bytes of the spare capacity
         // (`total_out` advanced by the bytes it wrote through `next_out`), and `written` is at

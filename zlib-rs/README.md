@@ -1,10 +1,36 @@
 A pure-rust implementation of [zlib](https://www.zlib.net/manual.html).
 
-This is a low-level implementation crate for use in libraries like `flate2` and `rustls`. For a more high-level interface, use [`flate2`](https://crates.io/crates/flate2).
+The [Remade-With-Rust](https://github.com/Remade-With-Rust/rusty_zlib) fork of
+[zlib-rs](https://crates.io/crates/zlib-rs). It reads and writes raw deflate, zlib and gzip:
 
-For a [zlib](https://www.zlib.net/manual.html) -compatible rust api of this crate, see [`libz-rs-sys`](https://crates.io/crates/libz-rs-sys). For instructions on integrating zlib-rs into a C library, see [`libz-rs-sys-cdylib`](https://crates.io/crates/libz-rs-sys-cdylib).
+- `read`, `bufread` and `write`: streaming types with the names and shapes of
+  [`flate2`](https://crates.io/crates/flate2)'s.
+- `decompress_to_vec`, `compress_to_vec` and their zlib and size-limited forms: one call for data in
+  memory.
+- `Inflate` and `Deflate`: the low-level streaming state, which also works without `std`.
+
+The [repository](https://github.com/Remade-With-Rust/rusty_zlib) has the optional features, and how to
+use this crate under flate2.
 
 ## Example
+
+```rust
+use rusty_zlib::{read::ZlibDecoder, write::ZlibEncoder, Compression};
+use std::io::{Read, Write};
+
+fn main() -> std::io::Result<()> {
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(b"Hello World")?;
+    let compressed = encoder.finish()?;
+
+    let mut text = String::new();
+    ZlibDecoder::new(&compressed[..]).read_to_string(&mut text)?;
+    assert_eq!(text, "Hello World");
+    Ok(())
+}
+```
+
+Into buffers of your own, without `std`:
 
 ```rust
 use rusty_zlib::ReturnCode;

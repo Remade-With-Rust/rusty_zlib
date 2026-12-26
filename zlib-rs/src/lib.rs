@@ -38,10 +38,23 @@ cfg_select! {
 }
 
 mod cpu_features;
+#[cfg(feature = "std")]
+mod io;
+#[cfg(any(feature = "rust-allocator", feature = "c-allocator"))]
+mod oneshot;
 mod stable;
 mod weak_slice;
 
 pub use cpu_features::simd_path;
+pub use crc32::Crc;
+#[cfg(feature = "std")]
+pub use io::{bufread, read, write};
+#[cfg(any(feature = "rust-allocator", feature = "c-allocator"))]
+pub use oneshot::{
+    compress_to_vec, compress_to_vec_zlib, decompress_to_vec, decompress_to_vec_with_limit,
+    decompress_to_vec_zlib, decompress_to_vec_zlib_with_limit, Compression, DecompressError,
+    DecompressErrorKind,
+};
 pub use stable::{Deflate, DeflateError, Inflate, InflateError, Status};
 
 pub use deflate::{
