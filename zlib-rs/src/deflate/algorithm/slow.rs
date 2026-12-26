@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
-use super::{flush_block, h3_probe, insert_run_h3};
+use super::{flush_block, h3_insert, h3_matches, h3_reach, insert_run_h3};
+use crate::deflate::hash_calc::StandardHashCalc;
 use crate::{
     deflate::{
         fill_window, flush_block_only, BlockState, DeflateStream, Strategy, MIN_LOOKAHEAD,
@@ -35,6 +36,7 @@ fn deflate_slow_impl<const H3: bool>(
 
     let use_h3 = H3;
     let max_dist = stream.state.max_dist();
+    let h3_reach = h3_reach(&stream.state);
 
     let mut match_available = stream.state.match_available;
 
@@ -61,8 +63,23 @@ fn deflate_slow_impl<const H3: bool>(
         /* Insert the string window[strstart .. strstart+2] in the
          * dictionary, and set hash_head to the head of the hash chain:
          */
+        // The 4 bytes at strstart and the 3-byte table's candidate for them (`use_h3` only).
+        let mut val = 0;
+        let mut h3_cand = 0;
         hash_head = if state.lookahead >= WANT_MIN_MATCH {
-            state.quick_insert_string(state.strstart)
+            let strstart = state.strstart;
+            if use_h3 {
+                // One load feeds both tables; a stream with a 3-byte table uses the standard hash.
+                val = u32::from_le_bytes(
+                    state.window.filled()[strstart..strstart + 4]
+                        .try_into()
+                        .unwrap(),
+                );
+                h3_cand = h3_insert(state, strstart, val);
+                StandardHashCalc::quick_insert_value(state, strstart, val)
+            } else {
+                state.quick_insert_string(strstart)
+            }
         } else {
             0
         };
@@ -86,7 +103,7 @@ fn deflate_slow_impl<const H3: bool>(
                 crate::deflate::longest_match::longest_match(state, hash_head)
             };
 
-            if match_len <= 5 && (state.strategy == Strategy::Filtered) {
+            if !use_h3 && match_len <= 5 && (state.strategy == Strategy::Filtered) {
                 /* If prev_match is also WANT_MIN_MATCH, match_start is garbage
                  * but we will ignore the current match anyway.
                  */
@@ -94,13 +111,21 @@ fn deflate_slow_impl<const H3: bool>(
             }
         }
 
-        if use_h3 && state.lookahead >= WANT_MIN_MATCH {
-            if let Some(cand) = h3_probe(state) {
-                if match_len < STD_MIN_MATCH && (state.prev_length as usize) < STD_MIN_MATCH {
-                    match_len = STD_MIN_MATCH;
-                    state.match_start = cand as u16;
-                }
-            }
+        // The candidate only counts when neither this position nor the last has a match, so do not
+        // even look at its bytes otherwise.
+        if use_h3
+            && match_len < STD_MIN_MATCH
+            && (state.prev_length as usize) < STD_MIN_MATCH
+            && h3_matches(
+                state.window.filled(),
+                h3_cand,
+                state.strstart,
+                val,
+                h3_reach,
+            )
+        {
+            match_len = STD_MIN_MATCH;
+            state.match_start = h3_cand as u16;
         }
 
         // If there was a match at the previous step and the current

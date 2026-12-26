@@ -138,24 +138,31 @@ fn h3_index(val: u32) -> usize {
     (v.wrapping_mul(0x9E37_79B1) >> (32 - H3_BITS)) as usize
 }
 
-/// Record `strstart` and return the previous position with the same 3-byte hash, if it is a
-/// real 3-byte match within reach.
+/// Record position `p`, whose 4 bytes are `val`, and return the previous position with the same
+/// 3-byte hash (0 if there is none). It is only a candidate: check it with [`h3_matches`].
 #[inline(always)]
-pub(super) fn h3_probe(state: &mut crate::deflate::State<'_>) -> Option<usize> {
-    let p = state.strstart;
-    let window = state.window.filled();
-    let cur: &[u8; 3] = first_chunk(&window[p..])?;
-    let table = state.h3.as_mut()?.as_mut_slice();
-    let slot =
-        &mut table[h3_index(u32::from_le_bytes([cur[0], cur[1], cur[2], 0])) & (H3_SIZE - 1)];
-    let cand = usize::from(*slot);
-    *slot = p as u16;
-    let reach = Ord::min(H3_MAX_DIST, state.max_dist());
-    if cand != 0 && cand < p && p - cand <= reach && window[cand..cand + 3] == cur[..] {
-        Some(cand)
-    } else {
-        None
-    }
+pub(super) fn h3_insert(state: &mut crate::deflate::State<'_>, p: usize, val: u32) -> usize {
+    let Some(h3) = state.h3.as_mut() else {
+        return 0;
+    };
+    let slot = &mut h3.as_mut_slice()[h3_index(val) & (H3_SIZE - 1)];
+    usize::from(core::mem::replace(slot, p as u16))
+}
+
+/// How far back a 3-byte match may reach.
+#[inline(always)]
+pub(super) fn h3_reach(state: &crate::deflate::State<'_>) -> usize {
+    Ord::min(H3_MAX_DIST, state.max_dist())
+}
+
+/// Whether `cand` (from [`h3_insert`]) is a real 3-byte match for the bytes `val` at `p`, at most
+/// `reach` back.
+#[inline(always)]
+pub(super) fn h3_matches(window: &[u8], cand: usize, p: usize, val: u32, reach: usize) -> bool {
+    // `1 <= p - cand <= reach` as one unsigned compare. `cand + 4 <= p + 3` is then in the window.
+    cand != 0
+        && p.wrapping_sub(cand).wrapping_sub(1) < reach
+        && first_chunk(&window[cand..]).is_some_and(|b| (u32::from_le_bytes(*b) ^ val) << 8 == 0)
 }
 
 /// `StandardHashCalc::insert_string` and the 3-byte table's inserts in one walk over
