@@ -81,8 +81,8 @@ assert_eq!(text, "hello");
   `DeflateFlush`.
 
 The compressed bytes are the same as flate2's on its `zlib-rs` backend; coming from its default
-`miniz_oxide` backend they differ. Not included: `GzBuilder`, `GzHeader` and the encoders that are
-readers. `bench/flate2-diff` compares the two crates on real files.
+`miniz_oxide` backend they differ. Not included: `GzBuilder`, `GzHeader` and `header()`, the encoders
+that are readers, `Crc::combine`, `CrcReader`, `CrcWriter`, `new_with_buf`, and `reset` on these types. `bench/flate2-diff` compares the two crates on real files.
 
 For data in memory there are one-shot helpers. Use a limit for input you do not trust, because a
 small file can decompress to a thousand times its size:
