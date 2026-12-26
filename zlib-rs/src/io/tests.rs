@@ -1,6 +1,6 @@
 use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
 
-use crate::{bufread, read, write, Compression, Crc};
+use crate::{bufread, read, write, Compression, Crc, Inflate};
 
 /// Compressible, but not trivially so.
 fn sample(n: usize) -> Vec<u8> {
@@ -574,5 +574,70 @@ fn small_streams_through_every_type() {
         }
         let short = all(read::ZlibDecoder::new(&z[..z.len() - 5]));
         assert_eq!(short.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+    }
+}
+/// With a smaller window, distances past it are an error in `read_to_end` too, also when `out`
+/// still holds the bytes they refer to.
+#[test]
+fn read_to_end_does_not_reach_past_a_small_window() {
+    // A stored block, then a block with fixed codes: a match of length 3 at a distance of 513, the
+    // end of the block.
+    let stream = |stored: usize| {
+        let (n, data) = (stored as u16, vec![b'a'; stored]);
+        // 1 01 | 0000001 (length 3) | 10010 00000000 (distance 513) | 0000000 (end), low bits first
+        let tail = [0x03, 0x26, 0x00, 0x00];
+        [
+            &[0][..],
+            &n.to_le_bytes(),
+            &(!n).to_le_bytes(),
+            &data,
+            &tail,
+        ]
+        .concat()
+    };
+    for (stored, bits, ok) in [(600, 9, false), (600, 10, true), (5000, 10, true)] {
+        let mut z = stream(stored);
+        // 0 takes the window size from the zlib header.
+        for zlib in [false, true] {
+            let inflate = Inflate::new(zlib, if zlib { 0 } else { bits });
+            if zlib {
+                let first = (bits - 8) << 4 | 8;
+                let check = 31 - (u16::from(first) << 8) % 31;
+                z = [&[first, check as u8][..], &z].concat();
+                let data = vec![b'a'; stored + 3];
+                z.extend_from_slice(&crate::adler32::adler32(1, &data).to_be_bytes());
+            }
+            // One byte at a time, so the match is not in the same call as what it refers to.
+            let input = BufReader::with_capacity(1, &z[..]);
+            let mut out = b"kept".to_vec();
+            let result = if zlib {
+                bufread::ZlibDecoder::new_with_decompress(input, inflate).read_to_end(&mut out)
+            } else {
+                bufread::DeflateDecoder::new_with_decompress(input, inflate).read_to_end(&mut out)
+            };
+            let what = format!("{stored} bytes, {bits} bits, zlib {zlib}");
+            if ok {
+                assert_eq!(result.unwrap(), stored + 3, "{what}");
+            } else {
+                let e = result.unwrap_err().to_string();
+                assert!(e.ends_with("invalid distance too far back"), "{what}: {e}");
+                assert_eq!(out.len(), 4 + stored, "{what}");
+            }
+        }
+    }
+}
+
+/// `read_to_end` first looks for a few bytes when the vector is full. Those must not get lost when
+/// the error is right after them.
+#[test]
+fn read_to_end_keeps_the_first_bytes_before_an_error() {
+    // A block with fixed codes: the literal `a`, then a match at distance 2.
+    let damaged = [0x4b, 0x04, 0x42, 0x00, 0x00];
+    for spare in [0, 5, 100] {
+        let mut out = Vec::with_capacity(4 + spare);
+        out.extend_from_slice(b"kept");
+        let result = bufread::DeflateDecoder::new(&damaged[..]).read_to_end(&mut out);
+        assert!(result.is_err());
+        assert_eq!(out, b"kepta", "{spare} bytes to spare");
     }
 }

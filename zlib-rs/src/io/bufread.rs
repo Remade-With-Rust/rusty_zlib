@@ -58,16 +58,25 @@ impl<R: BufRead> Decoder<R> {
                     if inflate.total_out() == 0 {
                         start = out.len(); // a gzip member does not refer to the one before it
                     }
-                    inflate.decompress_vec_after(input, out, start, usize::MAX, flush)
+                    if inflate.has_full_window() {
+                        inflate.decompress_vec_after(input, out, start, usize::MAX, flush)
+                    } else {
+                        // `out` reaches further back than the window that the caller chose, so
+                        // matches in it would hide a distance that is too far back.
+                        inflate.extend_window(&out[start..]);
+                        let result = inflate.decompress_vec(input, out, flush);
+                        start = out.len();
+                        result
+                    }
                 })
             } else if out.capacity() == start_capacity {
                 // The caller may have reserved exactly enough, so see if anything follows first.
                 self.inflate.extend_window(&out[start..]);
                 let mut probe = [0; PROBE_SIZE];
+                let before = self.total_out;
                 let result = self.read(&mut probe);
-                if let Ok(n) = result {
-                    out.extend_from_slice(&probe[..n]);
-                }
+                // Not what `result` says: an error can come after some output.
+                out.extend_from_slice(&probe[..(self.total_out - before) as usize]);
                 start = out.len();
                 result
             } else if out.try_reserve(PROBE_SIZE).is_err() {

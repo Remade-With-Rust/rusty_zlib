@@ -2490,6 +2490,11 @@ pub(crate) unsafe fn inflate_after(
     unsafe { inflate_impl(stream, flush, Some(history)) }
 }
 
+/// How many bytes of output the window can hold.
+pub(crate) fn window_size(stream: &InflateStream) -> usize {
+    stream.state.window.size()
+}
+
 /// Append output that [`inflate_after`] produced to the window.
 pub(crate) fn extend_window(stream: &mut InflateStream, output: &[u8]) {
     let state = &mut stream.state;

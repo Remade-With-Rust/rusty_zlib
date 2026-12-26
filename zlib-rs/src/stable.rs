@@ -328,6 +328,14 @@ impl Inflate {
         result
     }
 
+    /// Whether the window holds as much as a distance can reach. If not, a match can refer to output
+    /// that has left the window. [`Inflate::decompress`] rejects that, as zlib does, unless the
+    /// output is from the same call; [`Inflate::decompress_vec_after`] accepts it.
+    #[cfg(feature = "std")]
+    pub(crate) fn has_full_window(&mut self) -> bool {
+        crate::inflate::window_size(self.stream()) == 1 << crate::MAX_WBITS
+    }
+
     /// Give the window what [`Inflate::decompress_vec_after`] produced.
     #[cfg(any(feature = "rust-allocator", feature = "c-allocator"))]
     pub(crate) fn extend_window(&mut self, output: &[u8]) {
