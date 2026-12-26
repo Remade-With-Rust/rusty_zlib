@@ -409,6 +409,8 @@ pub(crate) struct State<'a> {
 
     writer: Writer<'a>,
     total: usize,
+    /// bytes in `writer` that were there before this call, see [`inflate_after`]
+    history: usize,
 
     /// length of a block to copy
     length: usize,
@@ -447,7 +449,8 @@ pub(crate) struct State<'a> {
     /// table for dist codes
     dist_table: Table,
 
-    codes_codes: [Code; crate::ENOUGH_LENS],
+    /// table for the code lengths codes, which are at most 7 bits long, so the root table is all
+    codes_codes: [Code; 1 << 7],
     len_codes: [Code; crate::ENOUGH_LENS],
     dist_codes: [Code; crate::ENOUGH_DISTS],
 
@@ -489,6 +492,7 @@ impl<'a> State<'a> {
 
             writer,
             total: 0,
+            history: 0,
 
             window: Window::empty(),
             head: None,
@@ -510,7 +514,7 @@ impl<'a> State<'a> {
             dmax: 0,
             gzip_flags: 0,
 
-            codes_codes: [Code::default(); crate::ENOUGH_LENS],
+            codes_codes: [Code::default(); 1 << 7],
             len_codes: [Code::default(); crate::ENOUGH_LENS],
             dist_codes: [Code::default(); crate::ENOUGH_DISTS],
 
@@ -1404,14 +1408,15 @@ impl State<'_> {
                         if !cfg!(feature = "__internal-fuzz-disable-checksum") && self.wrap != 0 {
                             need_bits!(self, 32);
 
-                            self.total = self.total.wrapping_add(self.writer.len());
+                            let output = &self.writer.filled()[self.history..];
+                            self.total = self.total.wrapping_add(output.len());
 
                             if self.wrap & 4 != 0 {
                                 if self.gzip_flags != 0 {
-                                    self.crc_fold.fold(self.writer.filled(), self.checksum);
+                                    self.crc_fold.fold(output, self.checksum);
                                     self.checksum = self.crc_fold.finish();
                                 } else {
-                                    self.checksum = adler32(self.checksum, self.writer.filled());
+                                    self.checksum = adler32(self.checksum, output);
                                 }
                             }
 
@@ -1725,7 +1730,7 @@ impl State<'_> {
                                     if have == 0 {
                                         save!();
                                         mode = Mode::Bad;
-                                        break 'label self.bad("invalid bit length repeat ");
+                                        break 'label self.bad("invalid bit length repeat\0");
                                     }
 
                                     let len = self.lens[have - 1];
@@ -1735,7 +1740,7 @@ impl State<'_> {
                                     if have + copy > total {
                                         save!();
                                         mode = Mode::Bad;
-                                        break 'label self.bad("invalid bit length repeat ");
+                                        break 'label self.bad("invalid bit length repeat\0");
                                     }
 
                                     self.lens[have..][..copy].fill(len);
@@ -1750,7 +1755,7 @@ impl State<'_> {
                                     if have + copy > total {
                                         save!();
                                         mode = Mode::Bad;
-                                        break 'label self.bad("invalid bit length repeat ");
+                                        break 'label self.bad("invalid bit length repeat\0");
                                     }
 
                                     self.lens[have..][..copy].fill(0);
@@ -1765,7 +1770,7 @@ impl State<'_> {
                                     if have + copy > total {
                                         save!();
                                         mode = Mode::Bad;
-                                        break 'label self.bad("invalid bit length repeat ");
+                                        break 'label self.bad("invalid bit length repeat\0");
                                     }
 
                                     self.lens[have..][..copy].fill(0);
@@ -2461,6 +2466,55 @@ pub fn codes_used(stream: &InflateStream) -> usize {
 }
 
 pub unsafe fn inflate(stream: &mut InflateStream, flush: InflateFlush) -> ReturnCode {
+    // SAFETY: the same requirements, and no history.
+    unsafe { inflate_impl(stream, flush, None) }
+}
+
+/// [`inflate`] for output that stays in one place: matches read the `history` bytes before
+/// `stream.next_out`, so the output is not copied to the window. The caller has to bring the
+/// window up to date with [`extend_window`] before it calls [`inflate`] again.
+///
+/// The history must be all that this stream produced since the window was last up to date.
+/// Otherwise the output is wrong, but the memory accesses are still fine.
+///
+/// # Safety
+///
+/// As for [`inflate`], and the `history` bytes before `stream.next_out` must be initialized and
+/// part of the same allocation, with a pointer that may access both.
+pub(crate) unsafe fn inflate_after(
+    stream: &mut InflateStream,
+    flush: InflateFlush,
+    history: usize,
+) -> ReturnCode {
+    // SAFETY: passed on to the caller.
+    unsafe { inflate_impl(stream, flush, Some(history)) }
+}
+
+/// How many bytes of output the window can hold.
+pub(crate) fn window_size(stream: &InflateStream) -> usize {
+    stream.state.window.size()
+}
+
+/// Append output that [`inflate_after`] produced to the window.
+pub(crate) fn extend_window(stream: &mut InflateStream, output: &[u8]) {
+    let state = &mut stream.state;
+    state.window.extend(
+        output,
+        state.gzip_flags,
+        false,
+        &mut state.checksum,
+        &mut state.crc_fold,
+    );
+}
+
+/// # Safety
+///
+/// See [`inflate`] and [`inflate_after`].
+unsafe fn inflate_impl(
+    stream: &mut InflateStream,
+    flush: InflateFlush,
+    history: Option<usize>,
+) -> ReturnCode {
     if stream.next_out.is_null() || (stream.next_in.is_null() && stream.avail_in != 0) {
         return ReturnCode::StreamError;
     }
@@ -2479,8 +2533,16 @@ pub unsafe fn inflate(stream: &mut InflateStream, flush: InflateFlush) -> Return
             .bit_reader
             .update_slice(stream.next_in, stream.avail_in as usize)
     };
-    // Safety: `stream.next_out` is non-null and points to at least `stream.avail_out` bytes.
-    state.writer = unsafe { Writer::new_uninit(stream.next_out.cast(), stream.avail_out as usize) };
+    state.history = history.unwrap_or(0);
+    // Safety: `stream.next_out` is non-null and points to at least `stream.avail_out` bytes, after
+    // `history` initialized bytes in the same allocation.
+    state.writer = unsafe {
+        Writer::new_uninit_raw(
+            stream.next_out.sub(state.history),
+            state.history,
+            state.history + stream.avail_out as usize,
+        )
+    };
 
     state.in_available = stream.avail_in as _;
     state.out_available = stream.avail_out as _;
@@ -2510,16 +2572,26 @@ pub unsafe fn inflate(stream: &mut InflateStream, flush: InflateFlush) -> Return
         )
     };
 
-    let must_update_window = state.window.size() != 0
-        || (out_written != 0
-            && valid_mode(state.mode)
-            && (not_done(state.mode) || !matches!(state.flush, InflateFlush::Finish)));
+    let must_update_window = out_written != 0
+        && (state.window.size() != 0
+            || (valid_mode(state.mode)
+                && (not_done(state.mode) || !matches!(state.flush, InflateFlush::Finish))));
 
     let update_checksum = state.wrap & 4 != 0;
 
-    if must_update_window {
+    let output = &state.writer.filled()[state.history..][..out_written];
+
+    if history.is_some() {
+        if update_checksum && out_written != 0 {
+            if state.gzip_flags != 0 {
+                state.crc_fold.fold(output, 0);
+            } else {
+                state.checksum = adler32(state.checksum, output);
+            }
+        }
+    } else if must_update_window {
         state.window.extend(
-            &state.writer.filled()[..out_written],
+            output,
             state.gzip_flags,
             update_checksum,
             &mut state.checksum,

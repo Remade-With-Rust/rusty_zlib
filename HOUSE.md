@@ -150,6 +150,66 @@ disco-ontology, which must match Python byte for byte.
 The default (zlib-ng) path is untouched: `bench/upstream-diff` still reports
 6,336 identical cases.
 
+### 0.1.6: readers, writers and one-shot helpers (2026-12-26)
+
+Issue #2: what the Freehold apps needed to drop flate2. The scope comes from a count of every flate2
+use in their repositories, which also turned up `bufread`, the decoders that are writers, and `Crc`.
+
+| # | Change | Why |
+|---|---|---|
+| 28 | `read`, `bufread` and `write` modules, `Compression`, `Crc` (`std`; no `unsafe`) | drop-in for flate2's types |
+| 29 | `decompress_to_vec`, `decompress_to_vec_zlib`, both `_with_limit`, `compress_to_vec`, `compress_to_vec_zlib` (`alloc`; no `unsafe`) | output size need not be known. The limit is exact, no more than it is ever requested from the allocator, and an error carries the bytes decompressed so far. |
+| 30 | `bench/flate2-diff`: against flate2 1.1.11 on its zlib-rs backend, on real files | decode: 189,460 cases on 11,883 streams (PNG, PDF, ZIP, gzip; whole, cut short, with flipped bits), same data and same `ErrorKind`. Encode: 38,900 cases, levels 0-9, three formats, various write sizes and flushes, same bytes. |
+| 31 | fuzz target `reader_writer` | with three others, 150 s each on the final code: 1.9 million runs, clean |
+
+One known difference from flate2: gzip input shorter than a header (10 bytes) that is not gzip is
+reported as invalid, where flate2 reports an unexpected end.
+
+A zopfli-grade level, marked optional in the issue, is not included: no app calls zopfli. It only
+comes in through the `zip` crate.
+
+**Speed campaign.** Five veins, 16 changes, each its own commit with its counts and what was refuted on
+the way. Output is byte-identical everywhere, dense levels included.
+
+| # | Vein | Changes |
+|---|---|---|
+| 32 | `deflate_medium` (levels 3-6) | one body per level class with its state in hand between refills; a short round for literals; `fizzle_matches` compares only the bytes a move needs |
+| 33 | match search | end-of-match pointers made only where they are used; `usize` positions along the chain; one bounds check for the current string |
+| 34 | block writing, level 1, setup | bit buffer and output position in locals (`deflate_quick`, `compress_block`); merged code tables per block; window and `prev` initialised only as far as the input reaches |
+| 35 | decoding | Huffman tables built by doubling; code-length table of 128 entries, not 1332; `read_to_end` and `decompress_to_vec` write into spare capacity and resolve matches in the output, with no window copy |
+| 36 | dense levels | one walk per match body for both hash tables; each position's bytes loaded once |
+
+Instructions (callgrind, `bench/cg.sh`), before to after: level 6 -23.8% on mixed files, -18.9% on PNG
+data, -40.5% on incompressible data; level 3 -20.3%; level 9 -12.1%; level 1 -7.2%; 4 KiB streams at
+level 6 -29.7%; dense level 6 -22.7%; `ZlibDecoder::read_to_end` -11.5%. No workload of 22 got worse.
+Clearing memory counts per byte there, so the small-stream figures overstate the time.
+
+By the clock (`bench/versus`, in-process, 25 rounds, same code against itself within 5%), against
+0.1.5: level 6 1.19x mixed, 1.15x PNG, 1.30x incompressible, 1.20x on 4 KiB streams; level 1 1.05-1.31x;
+level 9 1.02-1.09x; decoding 1.00-1.14x. Against zlib-rs 0.6.9 every row is at least level. This closes
+the loss that remade_ffmpeg_rs reported in 0.1.4 (levels 4-9 on compressed data, about 2% behind
+zlib-rs): level 4 now 1.31x, level 6 1.27x, level 9 1.02x. Behind miniz_oxide in one row: level 1 on
+incompressible data, 0.80x.
+
+**Review.** Three independent reviews with about 2.8 million random cases: encoder output against
+zlib-rs 0.6.9 (818,600 cases) and the dense levels against the code before (538,300), odd window and
+memory sizes, level changes, dictionaries, resets and tiny buffers; the readers against flate2; about 650
+runs of the lazy initialisation under Miri on x86-64, i686 and s390x. They found two flaws in the new
+`read_to_end` before release (a distance past a window smaller than 32 KiB was accepted, and up to 32
+bytes were lost before an error) and the bugs 39 to 41 below.
+
+**Bugs fixed.**
+
+| # | Bug | Affects |
+|---|---|---|
+| 37 | After `reset`, a full flush, a large dictionary or a switch from level 0, the dense levels could still use positions from the earlier data: valid output, but not the output of a new compressor. (Input in pieces can still make a difference after a reset, in both tables and in zlib-ng: the old bytes stay in the window and take part in hashing at its edge.) | 0.1.4, 0.1.5, dense levels only |
+| 38 | `deflateTune` with a chain limit of 0 overflowed in builds with overflow checks | all versions; release builds wrapped, as in C |
+| 39 | `reset` in the middle of a level 1 stream left out the next stream's block header: the result could not be decompressed | all versions and zlib-rs 0.6.9 |
+| 40 | `deflatePrime` panicked when the output buffer inside was full; it now returns `BufError`, as zlib does | all versions and zlib-rs 0.6.9 |
+| 41 | A gzip name or comment longer than that buffer, written with little output space, gave a wrong header or never finished | all versions and zlib-rs 0.6.9 |
+| 42 | CI: Miri and clippy failed since 0.1.2 without anyone looking | no users |
+
+
 ## Gates (portfolio.md §2), Library kind
 
 | Gate | Status | Note |

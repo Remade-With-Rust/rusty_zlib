@@ -224,6 +224,7 @@ pub(crate) mod x86_nostd {
 
     #[cfg(all(test, feature = "std"))]
     #[test]
+    #[cfg_attr(miri, ignore = "miri cannot run the cpuid instruction")]
     fn agrees_with_std_detection() {
         let f = detect();
         let cases = [

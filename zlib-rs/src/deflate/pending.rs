@@ -1,4 +1,4 @@
-use core::{marker::PhantomData, mem::MaybeUninit};
+use core::{marker::PhantomData, mem::MaybeUninit, slice::ChunksExactMut};
 
 use crate::weak_slice::WeakSliceMut;
 
@@ -96,6 +96,32 @@ impl<'a> Pending<'a> {
         self.pending += 8;
     }
 
+    /// Free space as 8-byte words, for a loop that appends many. Follow with
+    /// [`Self::add_words`]; until then nothing written here is pending.
+    #[inline(always)]
+    pub(crate) fn words(&mut self) -> Words<'_> {
+        self.words_until(usize::MAX)
+    }
+
+    /// [`Self::words`], ending with the word that brings `pending` to `limit` or above.
+    #[inline(always)]
+    pub(crate) fn words_until(&mut self, limit: usize) -> Words<'_> {
+        let start = self.out + self.pending;
+        let max_words = limit.saturating_sub(self.pending).div_ceil(8);
+        let free = &mut self.buf.as_mut_slice()[start..];
+        let len = Ord::min(free.len() / 8, max_words) * 8;
+        let chunks = free[..len].chunks_exact_mut(8);
+        Words {
+            available: chunks.len(),
+            chunks,
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn add_words(&mut self, words: usize) {
+        self.pending += words * 8;
+    }
+
     pub(crate) unsafe fn from_raw_parts(ptr: *mut MaybeUninit<u8>, len: usize) -> Self {
         let buf = unsafe { WeakSliceMut::from_raw_parts_mut(ptr, len) };
 
@@ -116,5 +142,30 @@ impl<'a> Pending<'a> {
             pending: self.pending,
             _marker: PhantomData,
         }
+    }
+}
+
+pub(crate) struct Words<'a> {
+    chunks: ChunksExactMut<'a, MaybeUninit<u8>>,
+    available: usize,
+}
+
+impl Words<'_> {
+    #[inline(always)]
+    #[track_caller]
+    pub(crate) fn push(&mut self, value: u64) {
+        let dst = self.chunks.next().expect("the pending buffer is full");
+        dst.copy_from_slice(&value.to_le_bytes().map(MaybeUninit::new));
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_full(&self) -> bool {
+        self.chunks.len() == 0
+    }
+
+    /// Number of words pushed.
+    #[inline(always)]
+    pub(crate) fn written(&self) -> usize {
+        self.available - self.chunks.len()
     }
 }

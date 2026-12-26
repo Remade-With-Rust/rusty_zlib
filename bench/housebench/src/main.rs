@@ -22,6 +22,9 @@ fn fnv(b: &[u8]) -> u64 {
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
+    if std::env::var_os("HB_DENSE").is_some() {
+        zlib_rs::set_default_level_table(zlib_rs::LevelTable::Dense);
+    }
     match a[1].as_str() {
         "mk" => {
             let level: i32 = a[2].parse().unwrap();
@@ -65,6 +68,30 @@ fn main() {
                 t.push(e);
             }
             report("d", -1, &mut t, len, len, h);
+        }
+        // The flate2-shaped reader and writer over the same data: `r <iters> <zlib>` and
+        // `w <level> <iters> <input>`.
+        "r" | "w" => {
+            use std::io::{Read, Write};
+            let decode = a[1] == "r";
+            let (level, iters, path) = if decode { (0, &a[2], &a[3]) } else { (a[2].parse().unwrap(), &a[3], &a[4]) };
+            let input = std::fs::read(path).unwrap();
+            let mut t = Vec::new();
+            let mut out = Vec::with_capacity(64 << 20);
+            for _ in 0..iters.parse::<usize>().unwrap() {
+                out.clear();
+                let s = Instant::now();
+                if decode {
+                    zlib_rs::read::ZlibDecoder::new(&input[..]).read_to_end(&mut out).unwrap();
+                } else {
+                    let mut e = zlib_rs::write::ZlibEncoder::new(&mut out, zlib_rs::Compression::new(level));
+                    e.write_all(&input).unwrap();
+                    e.finish().unwrap();
+                }
+                t.push(s.elapsed().as_secs_f64() * 1e3);
+            }
+            let raw = if decode { out.len() } else { input.len() };
+            report(&a[1], level as i32, &mut t, raw, out.len(), fnv(&out));
         }
         // Small-input workloads: per-call fixed cost (init, zeroing) dominates here.
         //   k / kd: 512 streams of 4 KiB.

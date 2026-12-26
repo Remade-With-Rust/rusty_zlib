@@ -22,6 +22,80 @@ rusty_zlib = "0.1"
 use rusty_zlib::{compress_bound, compress_slice, DeflateConfig, ReturnCode};
 ```
 
+### Performance
+
+How many times faster than [zlib-rs](https://crates.io/crates/zlib-rs) 0.6.9 and
+[miniz_oxide](https://crates.io/crates/miniz_oxide) 0.9 (flate2's default backend), at the same level.
+The output is the same as zlib-rs's, byte for byte.
+
+| | rusty_zlib | vs zlib-rs | vs miniz_oxide |
+|---|---|---|---|
+| **Mixed files**: compress, level 1 | 261 MB/s | 1.23x | 1.60x |
+| level 3 | 113 MB/s | 1.16x | 1.94x |
+| level 6 | 91 MB/s | 1.20x | 2.78x |
+| level 9 | 39 MB/s | 1.07x | 1.94x |
+| decompress | 591 MB/s | 1.05x | 1.57x |
+| **PNG pixel data**: compress, level 1 | 569 MB/s | 1.30x | 2.11x |
+| level 6 | 108 MB/s | 1.17x | 2.93x |
+| level 9 | 24 MB/s | 1.10x | 1.43x |
+| decompress | 1247 MB/s | 1.06x | 1.89x |
+| **Already compressed data**: compress, level 1 | 135 MB/s | 1.30x | **0.80x** |
+| level 6 | 67 MB/s | 1.42x | 1.88x |
+| level 9 | 51 MB/s | 1.02x (within noise) | 1.37x |
+| **4 KiB at a time** (mixed files): compress, level 1 | 271 MB/s | 1.74x | 2.96x |
+| level 6 | 72 MB/s | 1.21x | 1.59x |
+| decompress | 286 MB/s | 1.09x | 1.56x |
+
+One core of a Windows x86-64 machine with AVX2 that was also doing other work. All libraries take turns
+in one process; the numbers are medians of 25 rounds, and the same code against itself stayed within
+5%. Speed on ARM and WebAssembly has not been measured. To repeat it: `bench/versus`.
+
+**Size.** At level 1, zlib-rs and rusty_zlib use fixed Huffman codes: fast, but the output is 5-6%
+larger than miniz_oxide's on mixed and incompressible data and 25% larger on PNG data. If size matters
+at level 1, use level 2 or 3 or the [dense levels](#smaller-output-the-dense-level-table-opt-in), whose
+level 1 is smaller than miniz_oxide's.
+
+### Replacing flate2
+
+rusty_zlib has reader and writer types with flate2's names and shapes, so for most callers the
+move is a change of `use` lines:
+
+```rust
+use rusty_zlib::{read::ZlibDecoder, write::ZlibEncoder, Compression};
+use std::io::{Read, Write};
+
+let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+encoder.write_all(b"hello")?;
+let compressed = encoder.finish()?;
+
+let mut text = String::new();
+ZlibDecoder::new(&compressed[..]).read_to_string(&mut text)?;
+assert_eq!(text, "hello");
+```
+
+- `read` and `bufread`: `DeflateDecoder`, `ZlibDecoder`, `GzDecoder`, `MultiGzDecoder`. The
+  `bufread` ones leave everything after the stream in the reader.
+- `write`: `DeflateEncoder`, `ZlibEncoder`, `GzEncoder`, and the four decoders.
+- `Compression` and `Crc`.
+- flate2's `Decompress` and `Compress` are [`Inflate`] and [`Deflate`] here, with `InflateFlush` and
+  `DeflateFlush`.
+
+The compressed bytes are the same as flate2's on its `zlib-rs` backend; coming from its default
+`miniz_oxide` backend they differ. Not included: `GzBuilder`, `GzHeader` and `header()`, the encoders
+that are readers, `Crc::combine`, `CrcReader`, `CrcWriter`, `new_with_buf`, and `reset` on these types. `bench/flate2-diff` compares the two crates on real files.
+
+For data in memory there are one-shot helpers. Use a limit for input you do not trust, because a
+small file can decompress to a thousand times its size:
+
+```rust
+use rusty_zlib::{compress_to_vec_zlib, decompress_to_vec_zlib_with_limit, DecompressErrorKind};
+
+let compressed = compress_to_vec_zlib(&[0; 1_000_000], 6);
+let error = decompress_to_vec_zlib_with_limit(&compressed, 10_000).unwrap_err();
+assert_eq!(error.kind, DecompressErrorKind::LimitExceeded);
+assert_eq!(error.output.len(), 10_000);
+```
+
 ### Using it under flate2 (no code changes)
 
 flate2's `zlib-rs` backend depends on `zlib-rs ^0.6`. The repo carries an unpublished shim,
@@ -30,10 +104,10 @@ rusty_zlib. One line in your workspace root switches flate2 over:
 
 ```toml
 [patch.crates-io]
-zlib-rs = { git = "https://github.com/Remade-With-Rust/rusty_zlib", tag = "v0.1.5" }
+zlib-rs = { git = "https://github.com/Remade-With-Rust/rusty_zlib", tag = "v0.1.6" }
 # Only if you also depend on rusty_zlib directly: patch it to the same tag, or Cargo
 # links two copies (the shim uses rusty_zlib by path inside the git repository).
-rusty_zlib = { git = "https://github.com/Remade-With-Rust/rusty_zlib", tag = "v0.1.5" }
+rusty_zlib = { git = "https://github.com/Remade-With-Rust/rusty_zlib", tag = "v0.1.6" }
 ```
 
 Check it took with `cargo tree -e normal,features -i rusty_zlib`. Cargo ignores a patch that

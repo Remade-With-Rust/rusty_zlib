@@ -76,8 +76,9 @@ impl StandardHashCalc {
 
         let h = head[hm];
         if h != string as u16 {
-            // `prev` holds exactly `w_size` entries, so `len - 1` is `w_mask`. Masking with
-            // the slice's own length lets LLVM drop the bounds check down to `len != 0`.
+            // `prev`'s length is a power of two that covers every position so far, so `len - 1`
+            // gives the slot `w_mask` would. Masking with the slice's own length lets LLVM drop
+            // the bounds check down to `len != 0`.
             let w_mask = prev.len().wrapping_sub(1);
             if let Some(p) = prev.get_mut(string & w_mask) {
                 *p = h;
@@ -138,7 +139,8 @@ impl RollHashCalc {
 
         let head = state.head.as_slice()[hm];
         if head != string as u16 {
-            // `prev` holds exactly `w_size` entries, so `len - 1` is `w_mask`.
+            // `prev`'s length is a power of two that covers every position so far, so `len - 1`
+            // gives the slot `w_mask` would.
             let prev = state.prev.as_mut_slice();
             let w_mask = prev.len().wrapping_sub(1);
             if let Some(p) = prev.get_mut(string & w_mask) {
@@ -153,9 +155,10 @@ impl RollHashCalc {
     pub fn insert_string(state: &mut State, string: usize, count: usize) {
         let slice = &state.window.filled()[string + Self::HASH_CALC_OFFSET..][..count];
 
-        // `prev` holds exactly `w_size` entries, so `len - 1` is `w_mask`; masking the
-        // full-width position (rather than the u16 `idx`) keeps `& (len - 1) < len` visible to
-        // LLVM, and is the same index since `w_mask < 2^15`.
+        // `prev`'s length is a power of two that covers every position so far, so `len - 1`
+        // gives the slot `w_mask` would; masking the full-width position (rather than the u16
+        // `idx`) keeps `& (len - 1) < len` visible to LLVM, and is the same index since `w_mask
+        // < 2^15`.
         let head = state.head.as_mut_slice();
         let prev = state.prev.as_mut_slice();
         let w_mask = prev.len().wrapping_sub(1);

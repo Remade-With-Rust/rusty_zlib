@@ -1,0 +1,17 @@
+[package]
+name = "versus"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+rusty_zlib = { path = "../../zlib-rs" }
+previous = { package = "rusty_zlib", version = "=0.1.5" }
+zlib-rs = "=0.6.9"
+miniz_oxide = "0.9"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+
+[workspace] # standalone bench crate, not a workspace member

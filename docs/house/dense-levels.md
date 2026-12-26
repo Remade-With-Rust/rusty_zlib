@@ -41,8 +41,8 @@ dense table. They are reserved so that the table can be chosen at runtime.
 
 ## Size against miniz_oxide 0.9 at the same level
 
-Negative means dense is smaller. Inputs: silesia-small (15.7 MB mixed); its first 2 MiB (English
-text) cut into 163 x 12.8 KB and 512 x 4 KiB zlib streams; 21 real PNGs as 50.2 MB of filtered
+Negative means dense is smaller. Inputs: silesia-small (15.7 MB mixed); its first 2 MiB (an
+OpenOffice library and a chemistry database; called "text" below) cut into 163 x 12.8 KB and 512 x 4 KiB zlib streams; 21 real PNGs as 50.2 MB of filtered
 scanlines; silesia x-ray + mr (16-bit medical images) as 40 strips of 64 KiB.
 
 | level | whole corpus | 12.8 KB streams | 4 KiB streams | PNG | medical | PNG vs zlib-ng table |

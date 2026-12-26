@@ -74,6 +74,8 @@ pub struct Inflate {
     inner: crate::c_api::z_stream,
     total_in: u64,
     total_out: u64,
+    /// The window lacks output of `decompress_vec_after`.
+    window_behind: bool,
 }
 
 // SAFETY: `Inflate` exclusively owns its state and uses a thread-safe default allocator.
@@ -149,6 +151,7 @@ impl Inflate {
             inner,
             total_in: 0,
             total_out: 0,
+            window_behind: false,
         }
     }
 
@@ -162,8 +165,20 @@ impl Inflate {
 
         self.total_in = 0;
         self.total_out = 0;
+        self.window_behind = false;
 
         crate::inflate::reset_with_config(self.stream(), config);
+    }
+
+    /// Get ready for another stream of the same format, for the next member of a gzip file.
+    /// [`Inflate::reset`] can only choose between zlib and raw deflate.
+    #[cfg(feature = "std")]
+    pub(crate) fn reset_keep_config(&mut self) {
+        self.total_in = 0;
+        self.total_out = 0;
+        self.window_behind = false;
+
+        crate::inflate::reset(self.stream());
     }
 
     /// Decompress `input` and write all decompressed bytes into `output`,
@@ -189,21 +204,49 @@ impl Inflate {
         output: &mut [MaybeUninit<u8>],
         flush: InflateFlush,
     ) -> Result<Status, InflateError> {
+        if self.window_behind {
+            // Only after a panic between `decompress_vec_after` and `extend_window`.
+            return Err(InflateError::StreamError);
+        }
+
+        // SAFETY: the pointer and length are those of a slice.
+        unsafe { self.run(input, output.as_mut_ptr().cast(), output.len(), None, flush) }
+    }
+
+    /// # Safety
+    ///
+    /// `room` bytes at `next_out` must be writable. With a `history`, that many bytes before
+    /// `next_out` must be initialized and part of the same allocation, with a pointer that may
+    /// access both.
+    unsafe fn run(
+        &mut self,
+        input: &[u8],
+        next_out: *mut u8,
+        room: usize,
+        history: Option<usize>,
+        flush: InflateFlush,
+    ) -> Result<Status, InflateError> {
         // Limit the length of the input and output to the maximum value of a c_uint. For larger
         // inputs, this will either complete or signal that more input and output is needed. The
         // caller should be able to handle this regardless.
         self.inner.avail_in = Ord::min(input.len(), c_uint::MAX as usize) as c_uint;
-        self.inner.avail_out = Ord::min(output.len(), c_uint::MAX as usize) as c_uint;
+        self.inner.avail_out = Ord::min(room, c_uint::MAX as usize) as c_uint;
 
         // This cast_mut is unfortunate, that is just how the types are.
         self.inner.next_in = input.as_ptr().cast_mut();
-        self.inner.next_out = output.as_mut_ptr().cast();
+        self.inner.next_out = next_out;
 
         let start_in = self.inner.next_in;
         let start_out = self.inner.next_out;
 
-        // SAFETY: the inflate state was properly initialized.
-        let ret = unsafe { crate::inflate::inflate(self.stream(), flush) };
+        let stream = self.stream();
+        // SAFETY: the inflate state was properly initialized; the caller vouches for the output.
+        let ret = unsafe {
+            match history {
+                None => crate::inflate::inflate(stream, flush),
+                Some(history) => crate::inflate::inflate_after(stream, flush, history),
+            }
+        };
 
         self.total_in += (self.inner.next_in as usize - start_in as usize) as u64;
         self.total_out += (self.inner.next_out as usize - start_out as usize) as u64;
@@ -246,6 +289,61 @@ impl Inflate {
         // most the spare capacity it was given. This holds on error too: those bytes were written.
         unsafe { output.set_len(len + written) };
         result
+    }
+
+    /// [`Inflate::decompress_vec`] for output that stays in `output`: matches read it there, which
+    /// saves copying it to the window at the end of every call. It also stops when `output` is
+    /// `max_len` bytes long.
+    ///
+    /// `output[start..]` must be all that this stream produced since the window was last up to
+    /// date, or the result is wrong. Pass it to [`Inflate::extend_window`] before any other method
+    /// decompresses more of this stream.
+    #[cfg(any(feature = "rust-allocator", feature = "c-allocator"))]
+    pub(crate) fn decompress_vec_after(
+        &mut self,
+        input: &[u8],
+        output: &mut alloc::vec::Vec<u8>,
+        start: usize,
+        max_len: usize,
+        flush: InflateFlush,
+    ) -> Result<Status, InflateError> {
+        let len = output.len();
+        let before = self.total_out;
+        let room = Ord::min(output.capacity(), max_len).saturating_sub(len);
+        let history = len.checked_sub(start).expect("start is in the output");
+        if self.window_behind && history == 0 {
+            return Err(InflateError::StreamError); // see `decompress_uninit`
+        }
+        // SAFETY: `len` is at most the capacity, so the pointer is in bounds; it comes from the
+        // whole vector. After it are `capacity - len >= room` writable bytes, and before it `len
+        // >= history` initialized ones.
+        let result = unsafe {
+            let next_out = output.as_mut_ptr().add(len);
+            self.run(input, next_out, room, Some(history), flush)
+        };
+        let written = (self.total_out - before) as usize;
+        self.window_behind |= written != 0;
+        // SAFETY: as in `decompress_vec`.
+        unsafe { output.set_len(len + written) };
+        result
+    }
+
+    /// Whether the window holds as much as a distance can reach. If not, a match can refer to output
+    /// that has left the window. [`Inflate::decompress`] rejects that, as zlib does, unless the
+    /// output is from the same call; [`Inflate::decompress_vec_after`] accepts it.
+    #[cfg(feature = "std")]
+    pub(crate) fn has_full_window(&mut self) -> bool {
+        crate::inflate::window_size(self.stream()) == 1 << crate::MAX_WBITS
+    }
+
+    /// Give the window what [`Inflate::decompress_vec_after`] produced.
+    #[cfg(any(feature = "rust-allocator", feature = "c-allocator"))]
+    pub(crate) fn extend_window(&mut self, output: &[u8]) {
+        // Nothing to give does not repair a window that is behind.
+        if !output.is_empty() {
+            crate::inflate::extend_window(self.stream(), output);
+            self.window_behind = false;
+        }
     }
 
     /// Turn checksum validation (Adler-32 for zlib, CRC-32 for gzip) on or off for this stream
@@ -557,6 +655,7 @@ mod test {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "too slow")]
     fn vec_append_round_trip_in_small_steps() {
         // Data large enough for several blocks, fed through 7-byte capacity steps so every
         // resume path is used; the Vec APIs must append and never touch existing bytes.
@@ -693,6 +792,7 @@ mod test {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "too slow")]
     fn dense_round_trips_every_level_strategy_and_flush() {
         let data = mixed_data(150_000);
         let strategies = [
@@ -755,7 +855,58 @@ mod test {
         }
     }
 
+    fn dense_deflate(d: &mut Deflate, input: &[u8], flush: DeflateFlush) -> Vec<u8> {
+        let mut z = Vec::with_capacity(crate::compress_bound(input.len()) + 64);
+        d.compress_vec(input, &mut z, flush).unwrap();
+        assert!(z.len() < z.capacity());
+        z
+    }
+
+    fn new_dense(level: i32) -> Deflate {
+        let mut d = Deflate::new(level, false, 15);
+        d.set_level_table(crate::LevelTable::Dense).unwrap();
+        d
+    }
+
+    // Both inputs hold three bytes that the compressor has not indexed itself, at a position where
+    // the earlier data left an index entry for them. Using that entry gives valid output, but not
+    // the output that a new stream gives.
+
     #[test]
+    fn dense_reset_and_full_flush_forget_the_3_byte_table() {
+        let earlier = b"0123456789zzyyxxwwijQ123";
+        let input = b"abcdefghijabcdefghijQ--------ijQz";
+        let expect = dense_deflate(&mut new_dense(2), input, DeflateFlush::Finish);
+
+        let mut d = new_dense(2);
+        dense_deflate(&mut d, earlier, DeflateFlush::FullFlush);
+        let after_flush = dense_deflate(&mut d, input, DeflateFlush::Finish);
+        assert_eq!(after_flush, expect, "full flush");
+
+        d.reset();
+        dense_deflate(&mut d, earlier, DeflateFlush::Finish);
+        d.reset();
+        let after_reset = dense_deflate(&mut d, input, DeflateFlush::Finish);
+        assert_eq!(after_reset, expect, "reset");
+    }
+
+    #[test]
+    fn dense_reset_before_a_dictionary_forgets_the_3_byte_table() {
+        let dictionary = b"the quick brown fox jumps over";
+        let input = b"quiz foxy juma";
+        let mut d = new_dense(6);
+        d.set_dictionary(dictionary).unwrap();
+        let expect = dense_deflate(&mut d, input, DeflateFlush::Finish);
+
+        let mut d = new_dense(6);
+        dense_deflate(&mut d, dictionary, DeflateFlush::Finish);
+        d.reset();
+        d.set_dictionary(dictionary).unwrap();
+        assert_eq!(dense_deflate(&mut d, input, DeflateFlush::Finish), expect);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "too slow")]
     fn dense_level_one_is_in_effect_and_smaller() {
         let data = mixed_data(200_000);
         let mut sizes = [0usize; 2];
