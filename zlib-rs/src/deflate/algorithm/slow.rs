@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use super::{flush_block, h3_insert_run, h3_probe};
+use super::{flush_block, h3_probe, insert_run_h3};
 use crate::{
     deflate::{
         fill_window, flush_block_only, BlockState, DeflateStream, Strategy, MIN_LOOKAHEAD,
@@ -127,9 +127,10 @@ fn deflate_slow_impl<const H3: bool>(
             let mov_fwd = state.prev_length as usize - 1;
             if max_insert > state.strstart {
                 let insert_cnt = Ord::min(mov_fwd, max_insert - state.strstart);
-                state.insert_string(state.strstart + 1, insert_cnt);
                 if use_h3 {
-                    h3_insert_run(state, state.strstart + 1, insert_cnt);
+                    insert_run_h3(state, state.strstart + 1, insert_cnt);
+                } else {
+                    state.insert_string(state.strstart + 1, insert_cnt);
                 }
             }
             state.prev_length = 0;

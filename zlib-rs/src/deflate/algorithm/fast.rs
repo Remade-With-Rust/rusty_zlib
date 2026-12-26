@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use super::{flush_block, h3_insert_run, h3_probe};
+use super::{flush_block, h3_probe, insert_run_h3};
 use crate::deflate::hash_calc::StandardHashCalc;
 use crate::{
     deflate::{
@@ -95,9 +95,10 @@ fn deflate_fast_impl<const H3: bool>(
                         match_len -= 1; /* string at strstart already in table */
                         state.strstart += 1;
 
-                        state.insert_string(state.strstart, match_len);
                         if use_h3 {
-                            h3_insert_run(state, state.strstart, match_len);
+                            insert_run_h3(state, state.strstart, match_len);
+                        } else {
+                            state.insert_string(state.strstart, match_len);
                         }
                         state.strstart += match_len;
                     } else {

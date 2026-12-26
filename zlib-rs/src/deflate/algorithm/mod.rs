@@ -1,4 +1,5 @@
 use crate::deflate::compare256::first_chunk;
+use crate::deflate::hash_calc::StandardHashCalc;
 use crate::deflate::{H3_BITS, H3_MAX_DIST, H3_SIZE};
 use crate::{
     deflate::{BlockState, DeflateStream, Strategy},
@@ -129,9 +130,11 @@ pub static DENSE_TABLE: [Config; 10] = {
 /// position with that hash. It is consulted only when the chain found nothing of length 4 or more.
 /// The candidate is verified byte by byte, and only accepted within `H3_MAX_DIST`, past which a
 /// 3-byte match costs more than 3 literals.
+///
+/// `val` is the 4 little-endian bytes at the position; the last one is ignored.
 #[inline(always)]
-fn h3_index(b: &[u8; 3]) -> usize {
-    let v = u32::from(b[0]) | u32::from(b[1]) << 8 | u32::from(b[2]) << 16;
+fn h3_index(val: u32) -> usize {
+    let v = val & 0xFF_FFFF;
     (v.wrapping_mul(0x9E37_79B1) >> (32 - H3_BITS)) as usize
 }
 
@@ -143,7 +146,8 @@ pub(super) fn h3_probe(state: &mut crate::deflate::State<'_>) -> Option<usize> {
     let window = state.window.filled();
     let cur: &[u8; 3] = first_chunk(&window[p..])?;
     let table = state.h3.as_mut()?.as_mut_slice();
-    let slot = &mut table[h3_index(cur) & (H3_SIZE - 1)];
+    let slot =
+        &mut table[h3_index(u32::from_le_bytes([cur[0], cur[1], cur[2], 0])) & (H3_SIZE - 1)];
     let cand = usize::from(*slot);
     *slot = p as u16;
     let reach = Ord::min(H3_MAX_DIST, state.max_dist());
@@ -154,15 +158,28 @@ pub(super) fn h3_probe(state: &mut crate::deflate::State<'_>) -> Option<usize> {
     }
 }
 
-/// Record the positions `start..start + count` (the body of an emitted match).
-#[inline(always)]
-pub(super) fn h3_insert_run(state: &mut crate::deflate::State<'_>, start: usize, count: usize) {
-    let window = state.window.filled();
+/// `StandardHashCalc::insert_string` and the 3-byte table's inserts in one walk over
+/// `start..start + count` (the body of an emitted match): both hashes come from the same 4 bytes.
+/// Only for streams with a 3-byte table; those always use the standard hash (see `DENSE_TABLE`).
+pub(super) fn insert_run_h3(state: &mut crate::deflate::State<'_>, start: usize, count: usize) {
+    let window = &state.window.filled()[start..];
+    let window = &window[..Ord::min(window.len(), count + 3)];
+    let head = state.head.as_mut_slice();
+    let prev = state.prev.as_mut_slice();
+    let w_mask = state.w_size - 1;
     let Some(h3) = state.h3.as_mut() else { return };
-    let table = h3.as_mut_slice();
-    for q in start..start + count {
-        if let Some(b) = first_chunk::<u8, 3>(&window[q..]) {
-            table[h3_index(b) & (H3_SIZE - 1)] = q as u16;
+    let h3 = &mut h3.as_mut_slice()[..H3_SIZE];
+
+    for (i, w) in window.windows(4).enumerate() {
+        let idx = start as u16 + i as u16;
+        let val = u32::from_le_bytes(w.try_into().unwrap());
+
+        let hm = StandardHashCalc::update_hash(0, val) as usize;
+        let h = head[hm];
+        if h != idx {
+            prev[idx as usize & w_mask] = h;
+            head[hm] = idx;
         }
+        h3[h3_index(val) & (H3_SIZE - 1)] = idx;
     }
 }
