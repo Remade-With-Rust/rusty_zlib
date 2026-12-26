@@ -473,6 +473,7 @@ fn read_to_end_does_not_let_a_gzip_member_refer_to_the_one_before() {
     assert!(out == sample(1000));
 }
 
+#[cfg(panic = "unwind")] // WebAssembly aborts
 #[test]
 #[cfg_attr(
     miri,
