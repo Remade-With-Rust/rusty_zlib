@@ -238,7 +238,7 @@ mod tests {
     use super::*;
 
     fn sample(n: usize) -> Vec<u8> {
-        (0..n)
+        (0..n as u64)
             .map(|i| ((i * i / 7) % 251) as u8 ^ (i >> 8) as u8)
             .collect()
     }
