@@ -160,6 +160,25 @@ pub const BASE_DIST: [u16; D_CODES] = [
  1024,  1536,  2048,  3072,  4096,  6144,  8192, 12288, 16384, 24576
 ];
 
+/// The first value (match length minus 3) of each length code and its number of extra bits.
+/// Code 28 stands for length 258 alone and has no extra bits, so its base is that value here
+/// (`BASE_LENGTH` has 0, which nothing may subtract).
+pub const LENGTH_BASE_EXTRA: [(u16, u16); LENGTH_CODES] = {
+    let mut table = [(0, 0); LENGTH_CODES];
+
+    let mut code = 0;
+    while code < LENGTH_CODES {
+        table[code] = (
+            BASE_LENGTH[code] as u16,
+            super::StaticTreeDesc::EXTRA_LBITS[code] as u16,
+        );
+        code += 1;
+    }
+    table[LENGTH_CODES - 1].0 = (STD_MAX_MATCH - STD_MIN_MATCH) as u16;
+
+    table
+};
+
 /// The first value (match distance minus 1) of each distance code and its number of extra bits.
 pub const DIST_BASE_EXTRA: [(u16, u16); D_CODES] = {
     let mut table = [(0, 0); D_CODES];

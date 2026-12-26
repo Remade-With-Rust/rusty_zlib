@@ -96,9 +96,14 @@ impl<'a> Pending<'a> {
         self.pending += 8;
     }
 
-    /// Free space as 8-byte words, for a loop that appends many, ending with the word that
-    /// brings `pending` to `limit` or above. Follow with [`Self::add_words`]; until then
-    /// nothing written here is pending.
+    /// Free space as 8-byte words, for a loop that appends many. Follow with
+    /// [`Self::add_words`]; until then nothing written here is pending.
+    #[inline(always)]
+    pub(crate) fn words(&mut self) -> Words<'_> {
+        self.words_until(usize::MAX)
+    }
+
+    /// [`Self::words`], ending with the word that brings `pending` to `limit` or above.
     #[inline(always)]
     pub(crate) fn words_until(&mut self, limit: usize) -> Words<'_> {
         let start = self.out + self.pending;

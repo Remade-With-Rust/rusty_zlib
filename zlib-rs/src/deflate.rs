@@ -1043,28 +1043,6 @@ const fn encode_len(ltree: &[Value], lc: u8) -> (u64, usize) {
     (match_bits, match_bits_len)
 }
 
-#[inline]
-const fn encode_dist(dtree: &[Value], mut dist: u16) -> (u64, usize) {
-    dist -= 1; /* dist is now the match distance - 1 */
-    let code = State::d_code(dist as usize) as usize;
-    assert!(code < D_CODES, "bad d_code");
-    // send_code_trace(s, code);
-
-    /* Send the distance code */
-    let dnode = dtree[code];
-    let mut match_bits = dnode.code() as u64;
-    let mut match_bits_len = dnode.len() as usize;
-    let extra = StaticTreeDesc::EXTRA_DBITS[code] as usize;
-    // House delta (rusty_zlib): upstream skipped this under `if extra != 0`. The codes
-    // without extra bits are 0..=3, where `BASE_DIST[code] == dist`, so the extra value
-    // is 0 and the or/add below are no-ops: the branch is unnecessary.
-    dist -= self::trees_tbl::BASE_DIST[code];
-    match_bits |= (dist as u64) << match_bits_len;
-    match_bits_len += extra;
-
-    (match_bits, match_bits_len)
-}
-
 /// What a match needs from one length or distance code of a tree.
 ///
 /// House delta (rusty_zlib): upstream looked up the code, its length, the base of the code's
@@ -1095,6 +1073,41 @@ impl Encoding {
         value
             .wrapping_shl(self.code_len as u32)
             .wrapping_add(self.offset) as u64
+    }
+}
+
+/// The [`Encoding`]s of a block's own trees.
+struct MatchEncodings {
+    len: [Encoding; LENGTH_CODES],
+    dist: [Encoding; D_CODES],
+}
+
+impl MatchEncodings {
+    fn new(ltree: &[Value; HEAP_SIZE], dtree: &[Value; 2 * D_CODES + 1]) -> Self {
+        Self {
+            len: core::array::from_fn(|code| {
+                Encoding::new(
+                    ltree[LITERALS + 1 + code],
+                    trees_tbl::LENGTH_BASE_EXTRA[code],
+                )
+            }),
+            dist: core::array::from_fn(|code| {
+                Encoding::new(dtree[code], trees_tbl::DIST_BASE_EXTRA[code])
+            }),
+        }
+    }
+
+    /// The bits of one match and their number, 48 at most.
+    #[inline(always)]
+    fn encode(&self, lc: u8, dist: u16) -> (u64, u32) {
+        let len = self.len[trees_tbl::LENGTH_CODE[lc as usize] as usize];
+        let dist_value = dist as u32 - 1;
+        let dist = self.dist[State::d_code(dist_value as usize) as usize];
+
+        (
+            len.bits(lc as u32) | dist.bits(dist_value) << len.total_len,
+            len.total_len as u32 + dist.total_len as u32,
+        )
     }
 }
 
@@ -1343,30 +1356,35 @@ impl<'a> BitWriter<'a> {
         }
     }
 
-    pub(crate) fn emit_dist(&mut self, ltree: &[Value], dtree: &[Value], lc: u8, dist: u16) {
-        let (mut match_bits, mut match_bits_len) = encode_len(ltree, lc);
-
-        let (dist_match_bits, dist_match_bits_len) = encode_dist(dtree, dist);
-
-        match_bits |= dist_match_bits << match_bits_len;
-        match_bits_len += dist_match_bits_len;
-
-        self.send_bits(match_bits, match_bits_len as u8);
-    }
-
     pub(crate) fn emit_dist_static(&mut self, lc: u8, dist: u16) {
         let (val, len) = encode_match_static(lc, dist);
         self.send_bits(val, len as u8);
     }
 
-    fn compress_block_help(&mut self, sym_buf: &SymBuf, ltree: &[Value], dtree: &[Value]) {
+    // Out of line: inside `flush_block_only` the loop does not get enough registers.
+    #[inline(never)]
+    fn compress_block_help(
+        &mut self,
+        sym_buf: &SymBuf,
+        ltree: &[Value; HEAP_SIZE],
+        dtree: &[Value; 2 * D_CODES + 1],
+    ) {
+        let matches = MatchEncodings::new(ltree, dtree);
+        let mut bits = self.local_bits();
+        let mut words = self.pending.words();
+
         for (dist, lc) in sym_buf.iter() {
             match dist {
-                0 => self.emit_lit(ltree, lc),
-                _ => self.emit_dist(ltree, dtree, lc, dist),
+                0 => bits.emit_lit(&mut words, ltree, lc),
+                _ => {
+                    let (val, len) = matches.encode(lc, dist);
+                    bits.send_bits(&mut words, val, len)
+                }
             };
         }
 
+        let written = words.written();
+        self.finish_local(bits, written);
         self.emit_end_block(ltree, false)
     }
 
@@ -1788,13 +1806,19 @@ impl<'a> State<'a> {
 
     fn compress_block_static_trees(&mut self) {
         let ltree = self::trees_tbl::STATIC_LTREE.as_slice();
+        let writer = &mut self.bit_writer;
+        let mut bits = writer.local_bits();
+        let mut words = writer.pending.words();
+
         for (dist, lc) in self.sym_buf.iter() {
             match dist {
-                0 => self.bit_writer.emit_lit(ltree, lc),
-                _ => self.bit_writer.emit_dist_static(lc, dist),
+                0 => bits.emit_lit(&mut words, ltree, lc),
+                _ => bits.emit_dist_static(&mut words, lc, dist),
             };
         }
 
+        let written = words.written();
+        writer.finish_local(bits, written);
         self.bit_writer.emit_end_block(ltree, false)
     }
 
@@ -3700,6 +3724,61 @@ mod test {
     fn reverse_u16_matches_reverse_bits() {
         for x in 0..=u16::MAX {
             assert_eq!(super::reverse_u16(x), x.reverse_bits());
+        }
+    }
+
+    #[test]
+    fn match_encodings_follow_the_format() {
+        let mut ltree = [Value::new(0, 0); HEAP_SIZE];
+        for (i, node) in ltree.iter_mut().enumerate() {
+            // Codes of every length from 1 to 15.
+            let len = i as u16 % 15 + 1;
+            *node = Value::new(i as u16 & ((1 << len) - 1), len);
+        }
+        let mut dtree = [Value::new(0, 0); 2 * D_CODES + 1];
+        dtree.copy_from_slice(&ltree[..2 * D_CODES + 1]);
+
+        let own = MatchEncodings::new(&ltree, &dtree);
+
+        // The plain way: the code, then the offset from the base in the extra bits.
+        fn part(node: Value, base: usize, extra: u8, value: usize) -> (u64, u32) {
+            let len = node.len() as u32;
+            (
+                node.code() as u64 | ((value - base) as u64) << len,
+                len + extra as u32,
+            )
+        }
+
+        let mut check = |lc: u8, dist: usize| {
+            let l = trees_tbl::LENGTH_CODE[lc as usize] as usize;
+            // Code 28 has no extra bits: nothing but the code is sent.
+            let l_value = if l == 28 { 0 } else { lc as usize };
+            let d = State::d_code(dist - 1) as usize;
+
+            let expected = |ltree: &[Value], dtree: &[Value]| {
+                let l_base = trees_tbl::BASE_LENGTH[l] as usize;
+                let l_extra = StaticTreeDesc::EXTRA_LBITS[l];
+                let (l_bits, l_len) = part(ltree[LITERALS + 1 + l], l_base, l_extra, l_value);
+                let d_base = trees_tbl::BASE_DIST[d] as usize;
+                let d_extra = StaticTreeDesc::EXTRA_DBITS[d];
+                let (d_bits, d_len) = part(dtree[d], d_base, d_extra, dist - 1);
+                (l_bits | d_bits << l_len, l_len + d_len)
+            };
+
+            assert_eq!(own.encode(lc, dist as u16), expected(&ltree, &dtree));
+            assert_eq!(
+                encode_match_static(lc, dist as u16),
+                expected(&trees_tbl::STATIC_LTREE, &trees_tbl::STATIC_DTREE)
+            );
+        };
+
+        for lc in 0..=u8::MAX {
+            check(lc, 1);
+            check(lc, 32768);
+        }
+        for dist in 1..=32768 {
+            check(255, dist);
+            check(17, dist);
         }
     }
 
