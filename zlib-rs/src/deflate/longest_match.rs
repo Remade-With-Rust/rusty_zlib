@@ -2,33 +2,6 @@ use crate::deflate::{Pos, State, MIN_LOOKAHEAD, STD_MAX_MATCH, STD_MIN_MATCH};
 
 const EARLY_EXIT_TRIGGER_LEVEL: i8 = 5;
 
-/// `SCAN_END_OFFSET[n]` is the read offset of the end-of-match probe for a best length `n`:
-/// `n - 1`, minus 2 when `n >= 4`, minus a further 4 when `n >= 8`, so that the 2/4/8-byte read
-/// covers the byte that would extend the match. One load replaces the compare/setcc/cmov chain
-/// at walk entry and after every improvement. `n` never exceeds STD_MAX_MATCH; index 0 (never
-/// used: best_len starts at >= 2) holds 0.
-const SCAN_END_OFFSET: [u16; STD_MAX_MATCH + 1] = {
-    let mut t = [0u16; STD_MAX_MATCH + 1];
-    let mut n = 1;
-    while n <= STD_MAX_MATCH {
-        let mut off = n - 1;
-        if n >= core::mem::size_of::<u32>() {
-            off -= 2;
-            if n >= core::mem::size_of::<u64>() {
-                off -= 4;
-            }
-        }
-        t[n] = off as u16;
-        n += 1;
-    }
-    t
-};
-
-#[inline(always)]
-fn scan_end_offset(best_len: usize) -> usize {
-    SCAN_END_OFFSET[best_len] as usize
-}
-
 /// `ACCEPT_MASK[n]` covers the low `n + 1` bytes of a little-endian u64: a candidate beats a
 /// best length `n < 8` exactly when those bytes of `scan ^ match` are all zero.
 const ACCEPT_MASK: [u64; 8] = {
@@ -114,11 +87,7 @@ fn longest_match_help<const SLOW: bool, const EARLY_EXIT: bool>(
         STD_MIN_MATCH - 1
     };
 
-    // Calculate read offset which should only extend an extra byte to find the next best match length.
-    let mut offset = scan_end_offset(best_len);
-
     let mut mbase_start = window.as_ptr();
-    let mut mbase_end = window[offset..].as_ptr();
 
     // Don't waste too much time by following a chain if we already have a good match
     chain_length = state.max_chain_length;
@@ -168,7 +137,6 @@ fn longest_match_help<const SLOW: bool, const EARLY_EXIT: bool>(
             }
 
             mbase_start = mbase_start.wrapping_sub(match_offset as usize);
-            mbase_end = mbase_end.wrapping_sub(match_offset as usize);
         }
     } else {
         // must initialize this variable
@@ -176,7 +144,6 @@ fn longest_match_help<const SLOW: bool, const EARLY_EXIT: bool>(
     }
 
     let scan_start = window[strstart..].as_ptr();
-    let mut scan_end = window[strstart + offset..].as_ptr();
 
     assert!(
         strstart <= state.window_size.saturating_sub(MIN_LOOKAHEAD),
@@ -227,17 +194,14 @@ fn longest_match_help<const SLOW: bool, const EARLY_EXIT: bool>(
         // first, do a quick check on the start and end bytes. Go to the next item in the chain if
         // these bytes don't match.
         // SAFETY: we read up to 8 bytes in this block.
-        // Note that scan_start >= mbase_start and scan_end >= mbase_end.
+        // Note that scan_start >= mbase_start.
         // the surrounding loop breaks before cur_match gets past strstart, which is bounded by
         // `window_size - 258 + 3 + 1` (`window_size - MIN_LOOKAHEAD`).
         //
         // With 262 bytes of space at the end, and 8 byte reads of scan_start is always in-bounds.
         //
-        // scan_end is a bit trickier: it reads at a bounded offset from scan_start:
-        //
-        // - >= 8: scan_end is bounded by `258 - (4 + 2 + 1)`, so an 8-byte read is in-bounds
-        // - >= 4: scan_end is bounded by `258 - (2 + 1)`, so a 4-byte read is in-bounds
-        // - >= 2: scan_end is bounded by `258 - 1`, so a 2-byte read is in-bounds
+        // scan_end is a bit trickier: it is `best_len - 7` past scan_start, and best_len is at most
+        // 258, so the 8-byte read ends at most 259 bytes past scan_start.
         // 8 = "the first 8 bytes all match, ask compare256". The short-best arm below sets it to
         // the in-word match length (at most 7) or leaves it at 8; the other arm always leaves 8.
         let mut len = 8;
@@ -272,6 +236,13 @@ fn longest_match_help<const SLOW: bool, const EARLY_EXIT: bool>(
                     goto_next_in_chain!();
                 }
             } else {
+                // The 8 bytes that end with the byte that would extend the match. Only this arm
+                // probes the end, so the pointers are made here and not after every improvement.
+                assert!(best_len <= STD_MAX_MATCH, "best_len too long");
+                let offset = best_len + 1 - core::mem::size_of::<u64>();
+                let scan_end = scan_start.wrapping_add(offset);
+                let mbase_end = mbase_start.wrapping_add(offset);
+
                 loop {
                     if is_match::<8>(cur_match, mbase_start, mbase_end, scan_start, scan_end) {
                         break;
@@ -315,10 +286,6 @@ fn longest_match_help<const SLOW: bool, const EARLY_EXIT: bool>(
             if best_len >= nice_match as usize {
                 return (best_len, match_start);
             }
-
-            offset = scan_end_offset(best_len);
-
-            scan_end = window[strstart + offset..].as_ptr();
 
             // Look for a better string offset
             if SLOW && len > STD_MIN_MATCH && match_start as usize + len < strstart {
@@ -371,11 +338,8 @@ fn longest_match_help<const SLOW: bool, const EARLY_EXIT: bool>(
                 /* Update offset-dependent variables */
                 limit = limit_base + match_offset;
                 mbase_start = window.as_ptr().wrapping_sub(match_offset as usize);
-                mbase_end = mbase_start.wrapping_add(offset);
                 continue;
             }
-
-            mbase_end = mbase_start.wrapping_add(offset);
         } else if !SLOW && EARLY_EXIT {
             // The probability of finding a match later if we here is pretty low, so for
             // performance it's best to outright stop here for the lower compression levels
