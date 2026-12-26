@@ -447,7 +447,8 @@ pub(crate) struct State<'a> {
     /// table for dist codes
     dist_table: Table,
 
-    codes_codes: [Code; crate::ENOUGH_LENS],
+    /// table for the code lengths codes, which are at most 7 bits long, so the root table is all
+    codes_codes: [Code; 1 << 7],
     len_codes: [Code; crate::ENOUGH_LENS],
     dist_codes: [Code; crate::ENOUGH_DISTS],
 
@@ -510,7 +511,7 @@ impl<'a> State<'a> {
             dmax: 0,
             gzip_flags: 0,
 
-            codes_codes: [Code::default(); crate::ENOUGH_LENS],
+            codes_codes: [Code::default(); 1 << 7],
             len_codes: [Code::default(); crate::ENOUGH_LENS],
             dist_codes: [Code::default(); crate::ENOUGH_DISTS],
 
