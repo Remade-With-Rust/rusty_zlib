@@ -308,3 +308,130 @@ fn readers_do_not_return_zero_early_and_stop_at_the_end() {
     assert_eq!(d.read(&mut out).unwrap(), 0);
     assert_eq!(d.read(&mut out).unwrap(), 0);
 }
+
+/// Hides the overridden methods of a decoder, so that `std`'s defaults run on its `read`.
+struct OnlyRead<R>(R);
+
+impl<R: Read> Read for OnlyRead<R> {
+    fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+        self.0.read(dst)
+    }
+}
+
+/// Fails with `kind` before every read of up to `step` bytes.
+struct Hiccup<'a> {
+    data: &'a [u8],
+    step: usize,
+    kind: io::ErrorKind,
+    ready: bool,
+}
+
+impl Read for Hiccup<'_> {
+    fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+        self.ready = !self.ready;
+        if self.ready {
+            return Err(self.kind.into());
+        }
+        let n = self.step.min(dst.len());
+        self.data.read(&mut dst[..n])
+    }
+}
+
+#[test]
+fn read_to_end_matches_the_default_method() {
+    for n in [0, 1, 31, 32, 33, 5000, 120_000] {
+        let data = sample(n);
+        let z = zlib(&data);
+        for (prefix, spare) in [
+            (0, 0),
+            (5, 0),
+            (5, n),
+            (0, n + 31),
+            (0, n + 32),
+            (3, 300_000),
+        ] {
+            let start = || {
+                let mut out = Vec::with_capacity(prefix + spare);
+                out.resize(prefix, b'x');
+                out
+            };
+            let (mut ours, mut expect) = (start(), start());
+            let capacity = ours.capacity();
+            let mut d = read::ZlibDecoder::new(&z[..]);
+            assert_eq!(d.read_to_end(&mut ours).unwrap(), n);
+            assert_eq!(d.read_to_end(&mut ours).unwrap(), 0);
+            assert_eq!(d.total_out(), n as u64);
+            let mut d = OnlyRead(read::ZlibDecoder::new(&z[..]));
+            assert_eq!(d.read_to_end(&mut expect).unwrap(), n);
+            assert!(ours == expect);
+            if spare >= n {
+                assert_eq!(ours.capacity(), capacity, "no growth when the data fits");
+            }
+        }
+
+        // An interruption is retried; any other error ends the call, and the next one resumes.
+        for step in [100, 7777] {
+            let mut hiccup = Hiccup {
+                data: &z,
+                step,
+                kind: io::ErrorKind::Interrupted,
+                ready: false,
+            };
+            assert!(all(read::ZlibDecoder::new(&mut hiccup)).unwrap() == data);
+
+            hiccup = Hiccup {
+                data: &z,
+                kind: io::ErrorKind::WouldBlock,
+                ..hiccup
+            };
+            let mut d = read::ZlibDecoder::new(hiccup);
+            let mut out = b"kept".to_vec();
+            while let Err(e) = d.read_to_end(&mut out) {
+                assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+                // Mix in plain reads, which must carry on from the same place.
+                let mut few = [0; 40];
+                if let Ok(n) = d.read(&mut few) {
+                    out.extend_from_slice(&few[..n]);
+                }
+            }
+            assert!(out == [b"kept", &data[..]].concat());
+        }
+    }
+}
+
+#[test]
+fn read_to_end_keeps_what_came_before_an_error() {
+    let data = sample(100_000);
+    let good = gzip(&data);
+    for at in (0..good.len()).step_by(if cfg!(miri) { 9999 } else { 97 }) {
+        let mut damaged = good.clone();
+        damaged[at] ^= 0x10;
+        for file in [&damaged[..], &good[..at]] {
+            let (mut ours, mut default) = (Vec::new(), Vec::new());
+            let ours_result = read::MultiGzDecoder::new(file).read_to_end(&mut ours);
+            let result = OnlyRead(read::MultiGzDecoder::new(file)).read_to_end(&mut default);
+            let kind = |r: &io::Result<usize>| r.as_ref().map(|n| *n).map_err(|e| e.kind());
+            assert_eq!(kind(&ours_result), kind(&result), "at {at}");
+            // `read` cannot return data together with an error, so the default loses some.
+            assert!(ours.starts_with(&default), "at {at}");
+        }
+    }
+}
+
+#[test]
+fn read_to_string_matches_the_default_method() {
+    let text = "h\u{e9}llo w\u{f6}rld ".repeat(3000);
+    let latin1 = [text.as_bytes(), b"\xe9"].concat();
+    for (data, cut) in [(text.as_bytes(), 0), (&latin1, 0), (text.as_bytes(), 9)] {
+        let z = zlib(data);
+        for before in ["", "before "] {
+            let (mut ours, mut expect) = (before.to_string(), before.to_string());
+            let file = &z[..z.len() - cut];
+            let a = read::ZlibDecoder::new(file).read_to_string(&mut ours);
+            let b = OnlyRead(read::ZlibDecoder::new(file)).read_to_string(&mut expect);
+            assert_eq!(a.is_ok(), cut == 0 && data != latin1);
+            assert_eq!(a.map_err(|e| e.kind()), b.map_err(|e| e.kind()));
+            assert!(ours == expect || cut != 0 && ours.starts_with(&expect));
+        }
+    }
+}
