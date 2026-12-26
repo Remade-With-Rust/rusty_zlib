@@ -13,7 +13,7 @@ use crate::{
 use self::{
     algorithm::{Config, CONFIGURATION_TABLE, DENSE_TABLE},
     hash_calc::{HashCalcVariant, RollHashCalc, StandardHashCalc},
-    pending::Pending,
+    pending::{Pending, Words},
     sym_buf::SymBuf,
     trees_tbl::STATIC_LTREE,
     window::Window,
@@ -1000,7 +1000,7 @@ const MAX_BL_BITS: usize = 7;
 
 pub(crate) const DIST_CODE_LEN: usize = 512;
 
-struct BitWriter<'a> {
+pub(crate) struct BitWriter<'a> {
     pub(crate) pending: Pending<'a>, // output still pending
 
     /// Output buffer. bits are inserted starting at the bottom (least significant bits).
@@ -1065,8 +1065,125 @@ const fn encode_dist(dtree: &[Value], mut dist: u16) -> (u64, usize) {
     (match_bits, match_bits_len)
 }
 
+/// What a match needs from one length or distance code of a tree.
+///
+/// House delta (rusty_zlib): upstream looked up the code, its length, the base of the code's
+/// range and the number of extra bits, one after the other, for every match. All four are fixed
+/// per code. For a match value `x` (length minus 3, distance minus 1) the bits to send are
+/// `(x << code_len) + offset` (wrapping), that is the code with `x - base` above it, and their
+/// number is `total_len`.
+#[derive(Clone, Copy)]
+pub(crate) struct Encoding {
+    offset: u32,
+    code_len: u16,
+    total_len: u16,
+}
+
+impl Encoding {
+    const fn new(node: Value, (base, extra): (u16, u16)) -> Self {
+        Self {
+            offset: (node.code() as u32)
+                .wrapping_sub((base as u32).wrapping_shl(node.len() as u32)),
+            code_len: node.len(),
+            // Wraps for the 0xffff guard that `scan_tree` leaves above the last code in use.
+            total_len: node.len().wrapping_add(extra),
+        }
+    }
+
+    #[inline(always)]
+    const fn bits(self, value: u32) -> u64 {
+        value
+            .wrapping_shl(self.code_len as u32)
+            .wrapping_add(self.offset) as u64
+    }
+}
+
+/// The bits of one match with the static trees.
+#[inline(always)]
+fn encode_match_static(lc: u8, dist: u16) -> (u64, u32) {
+    let len = trees_tbl::STATIC_LTREE_ENCODINGS[lc as usize];
+    let dist_value = dist as u32 - 1;
+    let dist = trees_tbl::STATIC_DTREE_ENCODINGS[State::d_code(dist_value as usize) as usize];
+    // Every static distance code has the same length, a constant shift.
+    let dist_bits = Encoding {
+        code_len: trees_tbl::STATIC_DIST_CODE_LEN,
+        ..dist
+    };
+
+    (
+        len.code() as u64 | dist_bits.bits(dist_value) << len.len(),
+        len.len() as u32 + dist.total_len as u32,
+    )
+}
+
+/// The bit buffer of a [`BitWriter`], held in locals while many symbols are written.
+///
+/// House delta (rusty_zlib): through `BitWriter` every symbol loads and stores the buffer and
+/// its fill count, because a store to the pending buffer or the hash tables may alias them.
+/// Must be handed back with [`BitWriter::finish_local`].
+#[derive(Clone, Copy)]
+pub(crate) struct LocalBits {
+    buffer: u64,
+    /// Always below 64, like `BitWriter::bits_valid`.
+    valid: u32,
+}
+
+impl LocalBits {
+    /// [`BitWriter::send_bits`] on the local copy. Returns whether a full word went to `words`.
+    #[inline(always)]
+    pub(crate) fn send_bits(&mut self, words: &mut Words, val: u64, len: u32) -> bool {
+        const BIT_BUF_SIZE: u32 = BitWriter::BIT_BUF_SIZE as u32;
+        debug_assert!(self.valid < BIT_BUF_SIZE);
+        debug_assert!(len < BIT_BUF_SIZE);
+
+        let total_bits = len + self.valid;
+        let merged = self.buffer | val << self.valid;
+
+        if total_bits < BIT_BUF_SIZE {
+            self.buffer = merged;
+            self.valid = total_bits;
+            false
+        } else {
+            words.push(merged);
+            // `total_bits >= 64 > len`, so `valid` is not 0 and the shift is in range.
+            self.buffer = val >> (BIT_BUF_SIZE - self.valid);
+            self.valid = total_bits - BIT_BUF_SIZE;
+            true
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn emit_lit(&mut self, words: &mut Words, ltree: &[Value], c: u8) -> bool {
+        let node = ltree[c as usize];
+        self.send_bits(words, node.code() as u64, node.len() as u32)
+    }
+
+    #[inline(always)]
+    pub(crate) fn emit_dist_static(&mut self, words: &mut Words, lc: u8, dist: u16) -> bool {
+        let (val, len) = encode_match_static(lc, dist);
+        self.send_bits(words, val, len)
+    }
+}
+
 impl<'a> BitWriter<'a> {
     pub(crate) const BIT_BUF_SIZE: u8 = 64;
+
+    #[inline(always)]
+    pub(crate) fn local_bits(&self) -> LocalBits {
+        LocalBits {
+            buffer: self.bit_buffer,
+            valid: self.bits_valid as u32,
+        }
+    }
+
+    /// Take back the bit buffer after `words` full words went to `pending.words()`.
+    #[inline(always)]
+    pub(crate) fn finish_local(&mut self, bits: LocalBits, words: usize) {
+        self.sent_bits_add(words * 64 + bits.valid as usize - self.bits_valid as usize);
+        self.pending.add_words(words);
+        self.bit_buffer = bits.buffer;
+        self.bits_valid = bits.valid as u8;
+    }
 
     fn from_pending(pending: Pending<'a>) -> Self {
         Self {
@@ -1215,7 +1332,7 @@ impl<'a> BitWriter<'a> {
         );
     }
 
-    pub(crate) fn emit_lit(&mut self, ltree: &[Value], c: u8) -> u16 {
+    pub(crate) fn emit_lit(&mut self, ltree: &[Value], c: u8) {
         self.send_code(c as usize, ltree);
 
         #[cfg(feature = "ZLIB_DEBUG")]
@@ -1224,17 +1341,9 @@ impl<'a> BitWriter<'a> {
                 trace!(" '{}' ", c);
             }
         }
-
-        ltree[c as usize].len()
     }
 
-    pub(crate) fn emit_dist(
-        &mut self,
-        ltree: &[Value],
-        dtree: &[Value],
-        lc: u8,
-        dist: u16,
-    ) -> usize {
+    pub(crate) fn emit_dist(&mut self, ltree: &[Value], dtree: &[Value], lc: u8, dist: u16) {
         let (mut match_bits, mut match_bits_len) = encode_len(ltree, lc);
 
         let (dist_match_bits, dist_match_bits_len) = encode_dist(dtree, dist);
@@ -1243,30 +1352,17 @@ impl<'a> BitWriter<'a> {
         match_bits_len += dist_match_bits_len;
 
         self.send_bits(match_bits, match_bits_len as u8);
-
-        match_bits_len
     }
 
-    pub(crate) fn emit_dist_static(&mut self, lc: u8, dist: u16) -> usize {
-        let precomputed_len = trees_tbl::STATIC_LTREE_ENCODINGS[lc as usize];
-        let mut match_bits = precomputed_len.code() as u64;
-        let mut match_bits_len = precomputed_len.len() as usize;
-
-        let dtree = self::trees_tbl::STATIC_DTREE.as_slice();
-        let (dist_match_bits, dist_match_bits_len) = encode_dist(dtree, dist);
-
-        match_bits |= dist_match_bits << match_bits_len;
-        match_bits_len += dist_match_bits_len;
-
-        self.send_bits(match_bits, match_bits_len as u8);
-
-        match_bits_len
+    pub(crate) fn emit_dist_static(&mut self, lc: u8, dist: u16) {
+        let (val, len) = encode_match_static(lc, dist);
+        self.send_bits(val, len as u8);
     }
 
     fn compress_block_help(&mut self, sym_buf: &SymBuf, ltree: &[Value], dtree: &[Value]) {
         for (dist, lc) in sym_buf.iter() {
             match dist {
-                0 => self.emit_lit(ltree, lc) as usize,
+                0 => self.emit_lit(ltree, lc),
                 _ => self.emit_dist(ltree, dtree, lc, dist),
             };
         }
@@ -1694,7 +1790,7 @@ impl<'a> State<'a> {
         let ltree = self::trees_tbl::STATIC_LTREE.as_slice();
         for (dist, lc) in self.sym_buf.iter() {
             match dist {
-                0 => self.bit_writer.emit_lit(ltree, lc) as usize,
+                0 => self.bit_writer.emit_lit(ltree, lc),
                 _ => self.bit_writer.emit_dist_static(lc, dist),
             };
         }

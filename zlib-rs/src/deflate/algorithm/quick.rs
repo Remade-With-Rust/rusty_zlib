@@ -97,31 +97,37 @@ pub fn deflate_quick(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSt
         if state.lookahead >= MIN_LOOKAHEAD {
             // Steady state: no refill and no flush is needed until `lookahead` drops below
             // MIN_LOOKAHEAD or the pending buffer fills, so run the positions in a tight loop
-            // with the loop invariants (window, max_dist, flush threshold, cursor) in locals.
-            // The exit test is exactly the two conditions the top of the outer loop acts on.
+            // with the loop invariants (window, max_dist, cursor, bit buffer) in locals.
+            // The exit tests are exactly the two conditions the top of the outer loop acts on.
+            let end = state.strstart + state.lookahead;
             let window = state.window.filled();
+            let input = &window[..end];
             let max_dist = state.max_dist();
             // `pending + 8 >= size` <=> `pending >= size.saturating_sub(8)`.
             let pending_limit = state
                 .pending_buf_size()
                 .saturating_sub(State::BIT_BUF_SIZE.div_ceil(8) as usize);
             let mut strstart = state.strstart;
-            let mut lookahead = state.lookahead;
             // Held in locals for the whole loop: otherwise the u16 table stores force a
             // reload of both table pointers (and `prev`'s length) from `State` per position.
             let head = state.head.as_mut_slice();
             let prev = state.prev.as_mut_slice();
+            // Stated once, so that the masked `prev` index needs no test per position.
+            assert!(!prev.is_empty());
+            let mut bits = state.bit_writer.local_bits();
+            // `pending` grows only when a word is pushed, so it can only reach the limit there:
+            // the words end where `pending >= pending_limit` first holds.
+            let mut words = state.bit_writer.pending.words_until(pending_limit);
 
-            loop {
-                // `strstart + lookahead <= window_size` and `lookahead >= MIN_LOOKAHEAD`.
-                let cur: &[u8; MIN_LOOKAHEAD] = first_chunk(&window[strstart..]).unwrap();
+            // The bounds check on `cur` is the test for `lookahead >= MIN_LOOKAHEAD`.
+            while let Some(cur) = input.get(strstart..).and_then(first_chunk) {
+                let cur: &[u8; MIN_LOOKAHEAD] = cur;
                 let str_val = u32::from_le_bytes([cur[0], cur[1], cur[2], cur[3]]);
 
                 let hash_head =
                     StandardHashCalc::quick_insert_value_slices(head, prev, strstart, str_val)
                         as usize;
 
-                let mut matched = false;
                 if hash_head < strstart && strstart - hash_head <= max_dist {
                     let m: &[u8; STD_MAX_MATCH] = first_chunk(&window[hash_head..]).unwrap();
 
@@ -136,31 +142,28 @@ pub fn deflate_quick(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockSt
                             let match_len = Ord::min(match_len, STD_MAX_MATCH);
                             let dist = (((strstart - hash_head - 1) & 0x7FFF) + 1) as u16;
 
-                            state
-                                .bit_writer
-                                .emit_dist_static((match_len - STD_MIN_MATCH) as u8, dist);
-                            lookahead -= match_len;
                             strstart += match_len;
-                            matched = true;
+                            let lc = (match_len - STD_MIN_MATCH) as u8;
+                            if bits.emit_dist_static(&mut words, lc, dist) && words.is_full() {
+                                break;
+                            }
+                            continue;
                         }
                     }
                 }
 
-                if !matched {
-                    state
-                        .bit_writer
-                        .emit_lit(StaticTreeDesc::L.static_tree, str_val as u8);
-                    strstart += 1;
-                    lookahead -= 1;
-                }
-
-                if lookahead < MIN_LOOKAHEAD || state.bit_writer.pending.pending >= pending_limit {
+                strstart += 1;
+                if bits.emit_lit(&mut words, StaticTreeDesc::L.static_tree, str_val as u8)
+                    && words.is_full()
+                {
                     break;
                 }
             }
 
+            let written = words.written();
+            state.bit_writer.finish_local(bits, written);
             state.strstart = strstart;
-            state.lookahead = lookahead;
+            state.lookahead = end - strstart;
             continue;
         }
 

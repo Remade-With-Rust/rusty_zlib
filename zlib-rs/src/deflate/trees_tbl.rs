@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use crate::deflate::{
-    Value, DIST_CODE_LEN, D_CODES, LENGTH_CODES, L_CODES, STD_MAX_MATCH, STD_MIN_MATCH,
+    Encoding, Value, DIST_CODE_LEN, D_CODES, LENGTH_CODES, L_CODES, STD_MAX_MATCH, STD_MIN_MATCH,
 };
 
 const fn h(freq: u16, code: u16) -> Value {
@@ -159,3 +159,35 @@ pub const BASE_DIST: [u16; D_CODES] = [
    32,    48,    64,    96,   128,   192,   256,   384,   512,   768,
  1024,  1536,  2048,  3072,  4096,  6144,  8192, 12288, 16384, 24576
 ];
+
+/// The first value (match distance minus 1) of each distance code and its number of extra bits.
+pub const DIST_BASE_EXTRA: [(u16, u16); D_CODES] = {
+    let mut table = [(0, 0); D_CODES];
+
+    let mut code = 0;
+    while code < D_CODES {
+        table[code] = (
+            BASE_DIST[code],
+            super::StaticTreeDesc::EXTRA_DBITS[code] as u16,
+        );
+        code += 1;
+    }
+
+    table
+};
+
+/// The length of every static distance code.
+pub const STATIC_DIST_CODE_LEN: u16 = 5;
+
+pub(crate) const STATIC_DTREE_ENCODINGS: [Encoding; D_CODES] = {
+    let mut table = [Encoding::new(STATIC_DTREE[0], DIST_BASE_EXTRA[0]); D_CODES];
+
+    let mut code = 0;
+    while code < D_CODES {
+        assert!(STATIC_DTREE[code].len() == STATIC_DIST_CODE_LEN);
+        table[code] = Encoding::new(STATIC_DTREE[code], DIST_BASE_EXTRA[code]);
+        code += 1;
+    }
+
+    table
+};
