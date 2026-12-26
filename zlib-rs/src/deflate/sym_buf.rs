@@ -18,13 +18,13 @@ impl<'a> SymBuf<'a> {
     pub fn iter(&self) -> impl Iterator<Item = (u16, u8)> + '_ {
         let filled = &self.buf.as_slice()[..self.filled];
         // SAFETY: every byte below `filled` was written by `push_lit` or `push_dist`, which
-        // both write all 3 bytes of the slot they append.
-        let filled: &[u8] =
-            unsafe { core::slice::from_raw_parts(filled.as_ptr().cast(), filled.len()) };
-        filled.chunks_exact(3).map(|chunk| match *chunk {
-            [dist_low, dist_high, lc] => (u16::from_le_bytes([dist_low, dist_high]), lc),
-            _ => unreachable!("chunks are exactly 3 elements wide"),
-        })
+        // both write all 3 bytes of the slot they append. `[u8; 3]` has alignment 1, and
+        // `filled.len() / 3` of them span at most `filled.len()` bytes.
+        let slots: &[[u8; 3]] =
+            unsafe { core::slice::from_raw_parts(filled.as_ptr().cast(), filled.len() / 3) };
+        slots
+            .iter()
+            .map(|&[dist_low, dist_high, lc]| (u16::from_le_bytes([dist_low, dist_high]), lc))
     }
 
     #[inline]
