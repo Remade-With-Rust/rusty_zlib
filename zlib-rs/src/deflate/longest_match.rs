@@ -72,7 +72,8 @@ fn longest_match_help<const SLOW: bool, const EARLY_EXIT: bool>(
 
     macro_rules! goto_next_in_chain {
         () => {
-            chain_length -= 1;
+            // A limit of 0 (deflateTune, or a small limit quartered below) wraps, as in C zlib.
+            chain_length = chain_length.wrapping_sub(1);
             // The load is always in bounds (masked index), so doing it before the counter test
             // costs nothing when the walk ends and lets both exits share one path.
             cur_match = prev[cur_match & wmask] as usize;
@@ -349,4 +350,49 @@ fn longest_match_help<const SLOW: bool, const EARLY_EXIT: bool>(
 
 fn break_matching(state: &State, best_len: usize, match_start: u16) -> (usize, u16) {
     (Ord::min(best_len, state.lookahead), match_start)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        deflate::{deflate, init, tune, DeflateConfig},
+        inflate::{decompress_slice, InflateConfig},
+        DeflateFlush, ReturnCode,
+    };
+
+    /// A chain limit of 0 (from `deflateTune`, or a small limit quartered after a good match)
+    /// wraps, as in C zlib: the walk is then bounded by the window only.
+    #[test]
+    fn chain_length_zero_wraps() {
+        let mut input = [0u8; 4096];
+        for (i, b) in input.iter_mut().enumerate() {
+            *b = (i % 97) as u8 ^ (i / 300) as u8;
+        }
+
+        for level in [3, 6, 9] {
+            for max_chain in 0..4 {
+                let config = DeflateConfig::new(level);
+                let mut out = [0u8; 8192];
+                let mut strm = crate::c_api::z_stream::default();
+                strm.configure_default_rust_allocator();
+                assert_eq!(init(&mut strm, config), ReturnCode::Ok);
+                let stream = unsafe { crate::deflate::DeflateStream::from_stream_mut(&mut strm) };
+                let stream = stream.unwrap();
+                assert_eq!(tune(stream, 4, 258, 258, max_chain), ReturnCode::Ok);
+
+                stream.next_in = input.as_mut_ptr();
+                stream.avail_in = input.len() as _;
+                stream.next_out = out.as_mut_ptr();
+                stream.avail_out = out.len() as _;
+                assert_eq!(deflate(stream, DeflateFlush::Finish), ReturnCode::StreamEnd);
+                let n = stream.total_out as usize;
+                assert!(crate::deflate::end(stream).is_ok());
+
+                let mut back = [0u8; 4096];
+                let (back, err) = decompress_slice(&mut back, &out[..n], InflateConfig::default());
+                assert_eq!(err, ReturnCode::Ok);
+                assert_eq!(back, input);
+            }
+        }
+    }
 }
