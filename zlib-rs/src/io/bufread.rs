@@ -7,7 +7,10 @@ use std::fmt;
 use std::io::{self, BufRead, Read};
 
 use super::{after_stream_end, corrupt, trailer_mismatch, truncated, Position};
-use crate::{Inflate, InflateFlush, Status};
+use crate::{Inflate, InflateError, InflateFlush, Status};
+
+/// The least room worth decompressing into. `std` uses the same number for the same purpose.
+const PROBE_SIZE: usize = 32;
 
 pub(super) struct Decoder<R> {
     inner: R,
@@ -38,7 +41,89 @@ impl<R: BufRead> Decoder<R> {
         if dst.is_empty() {
             return Ok(0);
         }
+        self.read_with(|inflate, input, flush| inflate.decompress(input, dst, flush))
+    }
 
+    /// `Read::read_to_end`, but straight into the spare capacity of `out`. The default method has
+    /// to fill that with zeros first, because all it can use is `read`.
+    ///
+    /// It grows `out` the same way. After an error, `out` holds everything decompressed before it.
+    fn read_to_end(&mut self, out: &mut Vec<u8>) -> io::Result<usize> {
+        let (start_len, start_capacity) = (out.len(), out.capacity());
+        // Where the output starts that is only in `out` and not in the window of `inflate`.
+        let mut start = out.len();
+        let result = loop {
+            let result = if out.capacity() - out.len() >= PROBE_SIZE {
+                self.read_with(|inflate, input, flush| {
+                    if inflate.total_out() == 0 {
+                        start = out.len(); // a gzip member does not refer to the one before it
+                    }
+                    inflate.decompress_vec_after(input, out, start, usize::MAX, flush)
+                })
+            } else if out.capacity() == start_capacity {
+                // The caller may have reserved exactly enough, so see if anything follows first.
+                self.inflate.extend_window(&out[start..]);
+                let mut probe = [0; PROBE_SIZE];
+                let result = self.read(&mut probe);
+                if let Ok(n) = result {
+                    out.extend_from_slice(&probe[..n]);
+                }
+                start = out.len();
+                result
+            } else if out.try_reserve(PROBE_SIZE).is_err() {
+                break Err(io::ErrorKind::OutOfMemory.into());
+            } else {
+                continue;
+            };
+
+            match result {
+                Ok(0) => break Ok(out.len() - start_len),
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => break Err(e),
+            }
+        };
+        if self.position != Position::Done {
+            self.inflate.extend_window(&out[start..]);
+        }
+        result
+    }
+
+    /// `Read::read_to_string` on top of [`Self::read_to_end`]. As with the default method, `out`
+    /// is unchanged when the data is not UTF-8.
+    fn read_to_string(&mut self, out: &mut String) -> io::Result<usize> {
+        // Reusing the allocation is only cheap for an empty string: any text in it would have to
+        // be validated again.
+        let empty = out.is_empty();
+        let mut bytes = if empty {
+            std::mem::take(out).into_bytes()
+        } else {
+            Vec::new()
+        };
+        let result = self.read_to_end(&mut bytes);
+        match String::from_utf8(bytes) {
+            Ok(text) if empty => *out = text,
+            Ok(text) => out.push_str(&text),
+            Err(e) => {
+                if empty {
+                    let mut bytes = e.into_bytes();
+                    bytes.clear();
+                    *out = String::from_utf8(bytes).unwrap_or_default();
+                }
+                return result.and(Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "stream did not contain valid UTF-8",
+                )));
+            }
+        }
+        result
+    }
+
+    /// Decompress until there is output, with `decompress`, which must have room for some.
+    fn read_with(
+        &mut self,
+        mut decompress: impl FnMut(&mut Inflate, &[u8], InflateFlush) -> Result<Status, InflateError>,
+    ) -> io::Result<usize> {
         while self.position != Position::Done {
             let input = self.inner.fill_buf()?;
             let eof = input.is_empty();
@@ -58,7 +143,7 @@ impl<R: BufRead> Decoder<R> {
                 InflateFlush::NoFlush
             };
             let (before_in, before_out) = (self.inflate.total_in(), self.inflate.total_out());
-            let result = self.inflate.decompress(input, dst, flush);
+            let result = decompress(&mut self.inflate, input, flush);
             let consumed = (self.inflate.total_in() - before_in) as usize;
             let produced = (self.inflate.total_out() - before_out) as usize;
 
@@ -129,6 +214,14 @@ macro_rules! decoder {
         impl<R: BufRead> Read for $name<R> {
             fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
                 self.0.read(dst)
+            }
+
+            fn read_to_end(&mut self, out: &mut Vec<u8>) -> io::Result<usize> {
+                self.0.read_to_end(out)
+            }
+
+            fn read_to_string(&mut self, out: &mut String) -> io::Result<usize> {
+                self.0.read_to_string(out)
             }
         }
 

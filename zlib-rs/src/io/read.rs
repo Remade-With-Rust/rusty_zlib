@@ -68,6 +68,14 @@ macro_rules! decoder {
             fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
                 self.0.read(dst)
             }
+
+            fn read_to_end(&mut self, out: &mut Vec<u8>) -> io::Result<usize> {
+                self.0.read_to_end(out)
+            }
+
+            fn read_to_string(&mut self, out: &mut String) -> io::Result<usize> {
+                self.0.read_to_string(out)
+            }
         }
 
         impl<R: fmt::Debug> fmt::Debug for $name<R> {
