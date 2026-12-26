@@ -333,13 +333,12 @@ pub fn init(stream: &mut z_stream, config: DeflateConfig) -> ReturnCode {
 
     let (window, prev, head, pending, sym_buf) = unsafe {
         let window_ptr: *mut u8 = buf.add(allocs.window_pos);
-        window_ptr.write_bytes(0u8, 2 * w_size);
-        let window = Window::from_raw_parts(window_ptr, window_bits);
+        // `window` and `prev` are initialized as the input arrives.
+        let window = Window::from_raw_parts(window_ptr, window_bits, 0);
 
         // FIXME: write_bytes is stable for NonNull since 1.80.0
         let prev_ptr = buf.add(allocs.prev_pos).cast::<Pos>();
-        prev_ptr.write_bytes(0, w_size);
-        let prev = WeakSliceMut::from_raw_parts_mut(prev_ptr, w_size);
+        let prev = WeakSliceMut::from_raw_parts_mut(prev_ptr, 0);
 
         let head_ptr = buf.add(allocs.head_pos).cast::<[Pos; HASH_SIZE]>();
         // Zero out the full array. `write_bytes` will write `1 * size_of<[Pos; HASH_SIZE]>` bytes.
@@ -385,6 +384,7 @@ pub fn init(stream: &mut z_stream, config: DeflateConfig) -> ReturnCode {
         block_start: 0,
         block_open: 0,
         window_size: 0,
+        prev_mask: 0,
         insert: 0,
         matches: 0,
         opt_len: 0,
@@ -424,7 +424,7 @@ pub fn init(stream: &mut z_stream, config: DeflateConfig) -> ReturnCode {
         _cache_line_1: (),
         _cache_line_2: (),
         _cache_line_3: (),
-        _padding_0: [0; 16],
+        _padding_0: [0; 16 - core::mem::size_of::<usize>()],
     };
 
     let state_allocation = unsafe { buf.add(allocs.state_pos).cast::<State>() };
@@ -618,7 +618,6 @@ pub fn copy<'a>(
     dest: &mut MaybeUninit<DeflateStream<'a>>,
     source: &mut DeflateStream<'a>,
 ) -> ReturnCode {
-    let w_size = source.state.w_size;
     let window_bits = source.state.w_bits() as usize;
     let lit_bufsize = source.state.lit_bufsize;
 
@@ -641,14 +640,14 @@ pub fn copy<'a>(
 
     let (window, prev, head, pending, sym_buf) = unsafe {
         let window_ptr: *mut u8 = buf.add(allocs.window_pos);
-        window_ptr
-            .copy_from_nonoverlapping(source_state.window.as_ptr(), source_state.window.capacity());
-        let window = Window::from_raw_parts(window_ptr, window_bits);
+        let initialized = source_state.window.filled().len();
+        window_ptr.copy_from_nonoverlapping(source_state.window.as_ptr(), initialized);
+        let window = Window::from_raw_parts(window_ptr, window_bits, initialized);
 
         // FIXME: write_bytes is stable for NonNull since 1.80.0
         let prev_ptr = buf.add(allocs.prev_pos).cast::<Pos>();
         prev_ptr.copy_from_nonoverlapping(source_state.prev.as_ptr(), source_state.prev.len());
-        let prev = WeakSliceMut::from_raw_parts_mut(prev_ptr, w_size);
+        let prev = WeakSliceMut::from_raw_parts_mut(prev_ptr, source_state.prev.len());
 
         // zero out head's first element
         let head_ptr = buf.add(allocs.head_pos).cast::<[Pos; HASH_SIZE]>();
@@ -695,6 +694,7 @@ pub fn copy<'a>(
         sym_buf,
         lit_bufsize: source_state.lit_bufsize,
         window_size: source_state.window_size,
+        prev_mask: source_state.prev_mask,
         matches: source_state.matches,
         opt_len: source_state.opt_len,
         static_len: source_state.static_len,
@@ -834,6 +834,11 @@ fn lm_init(state: &mut State, head: HeadState) {
 }
 
 fn lm_set_level(state: &mut State, level: i8) {
+    if level == 0 {
+        // `deflate_stored` takes the window's length for its size.
+        state.window.initialize_to(2 * state.w_size);
+    }
+
     let config = &state.level_table.table()[level as usize];
     state.max_lazy_match = config.max_lazy;
     state.good_match = config.good_length;
@@ -1495,6 +1500,9 @@ pub(crate) struct State<'a> {
     /// starting at N. Together with head, prev forms a chained hash table that can be used
     /// to find earlier strings in the window that are potential matches for new input being
     /// deflated.
+    ///
+    /// House delta (rusty_zlib): the allocation has `w_size` entries, of which this is the
+    /// initialized prefix; see [`State::grow_prev`]. Its length is 0 or a power of two.
     pub(crate) prev: WeakSliceMut<'a, u16>,
     /// head[H] contains the offset of the last 4-character sequence seen so far in
     /// the current window that hashes to H (as calculated using the hash_calc_variant).
@@ -1573,7 +1581,10 @@ pub(crate) struct State<'a> {
     gzhead: Option<&'a mut gz_header>,
     gzindex: usize,
 
-    _padding_0: [u8; 16],
+    /// `prev.len() - 1`, or 0 while `prev` is empty. See [`State::w_mask`].
+    prev_mask: usize,
+
+    _padding_0: [u8; 16 - core::mem::size_of::<usize>()],
 
     _cache_line_3: (),
 
@@ -1662,8 +1673,35 @@ impl<'a> State<'a> {
         self.w_size.trailing_zeros()
     }
 
+    /// The mask that takes a window position to its index in `prev`.
     pub(crate) fn w_mask(&self) -> usize {
-        self.w_size - 1
+        // Kept as a field: derived from `prev.len()` here it costs `longest_match_slow`
+        // registers (+0.4% Ir at level 9).
+        self.prev_mask
+    }
+
+    /// Extend `prev` with zeros, by doubling, until it has an entry of its own for every position
+    /// up to `MIN_LOOKAHEAD` past `end`, the end of the input in the window.
+    ///
+    /// A position below `prev.len()` has the same index under this length's mask as under
+    /// `w_size - 1`, so entries written before stay where they are looked up, and those
+    /// added now read 0 as if `prev` had been zeroed in full.
+    #[inline]
+    fn grow_prev(&mut self, end: usize) {
+        let len = Ord::min((end + MIN_LOOKAHEAD).next_power_of_two(), self.w_size);
+
+        if len > self.prev.len() {
+            // SAFETY: `prev` points to an allocation of `w_size` entries (see `init` and `copy`)
+            // and `prev.len() < len <= w_size`. After the write its first `len` entries are
+            // initialized: `..prev.len()` were before, the rest is zero.
+            unsafe {
+                let ptr = self.prev.as_mut_ptr();
+                ptr.add(self.prev.len())
+                    .write_bytes(0, len - self.prev.len());
+                self.prev = WeakSliceMut::from_raw_parts_mut(ptr, len);
+                self.prev_mask = len - 1;
+            }
+        }
     }
 
     pub(crate) fn max_dist(&self) -> usize {
@@ -2107,6 +2145,7 @@ pub(crate) fn fill_window(stream: &mut DeflateStream) {
 
         let state = &mut *stream.state;
         state.lookahead += n;
+        state.grow_prev(state.strstart + state.lookahead);
 
         // Initialize the hash value now that we have some input:
         if state.lookahead + state.insert >= STD_MIN_MATCH {
@@ -3724,6 +3763,73 @@ mod test {
     fn reverse_u16_matches_reverse_bits() {
         for x in 0..=u16::MAX {
             assert_eq!(super::reverse_u16(x), x.reverse_bits());
+        }
+    }
+
+    /// `window` and `prev` are initialized as input arrives. Growing them in the middle of a
+    /// stream, and copying a stream that is only partly initialized, must not change its output
+    /// (nor read uninitialized memory, which Miri checks here).
+    #[test]
+    fn window_and_prev_grow_with_the_input() {
+        let input: std::vec::Vec<u8> = (0..3000u32)
+            .map(|i| (i % 7 * (i / 90)) as u8 ^ (i % 11 == 0) as u8)
+            .collect();
+
+        fn feed(stream: &mut DeflateStream, input: &[u8], flush: DeflateFlush) -> ReturnCode {
+            stream.next_in = input.as_ptr() as *mut u8;
+            stream.avail_in = input.len() as _;
+            deflate(stream, flush)
+        }
+
+        for level in 0..=9 {
+            let (mut parts, mut copied) = ([0u8; 4096], [0u8; 4096]);
+
+            let mut raw = z_stream::default();
+            assert_eq!(init(&mut raw, DeflateConfig::new(level)), ReturnCode::Ok);
+            let stream = unsafe { DeflateStream::from_stream_mut(&mut raw) }.unwrap();
+            stream.next_out = parts.as_mut_ptr();
+            stream.avail_out = parts.len() as _;
+
+            // The first two pieces fit the first 512 entries of `prev`, the last does not.
+            feed(stream, &input[..100], DeflateFlush::NoFlush);
+            feed(stream, &input[100..240], DeflateFlush::NoFlush);
+            if level > 0 {
+                assert_eq!(stream.state.prev.len(), 512);
+                assert!(stream.state.window.filled().len() < 1024);
+            }
+
+            let mut other = MaybeUninit::uninit();
+            assert_eq!(copy(&mut other, stream), ReturnCode::Ok);
+            let other = unsafe { other.assume_init_mut() };
+            let done = stream.total_out as usize;
+            // SAFETY: `deflate` wrote the first `done` bytes of `parts`, and goes on writing
+            // there through the pointer it has, so no reference to `parts` is made.
+            unsafe {
+                copied
+                    .as_mut_ptr()
+                    .copy_from(stream.next_out.sub(done), done)
+            };
+            other.next_out = copied[done..].as_mut_ptr();
+            other.avail_out = (copied.len() - done) as _;
+
+            let [len, copied_len] = [stream, other].map(|stream| {
+                let err = feed(stream, &input[240..], DeflateFlush::Finish);
+                assert_eq!(err, ReturnCode::StreamEnd);
+                if level > 0 {
+                    assert_eq!(stream.state.prev.len(), 4096);
+                }
+                let len = stream.total_out as usize;
+                assert!(end(stream).is_ok());
+                len
+            });
+            assert_eq!(parts[..len], copied[..copied_len]);
+
+            let mut output = [0u8; 3000];
+            let config = crate::inflate::InflateConfig::default();
+            let (output, err) =
+                crate::inflate::decompress_slice(&mut output, &parts[..len], config);
+            assert_eq!(err, ReturnCode::Ok);
+            assert_eq!(output, input);
         }
     }
 
