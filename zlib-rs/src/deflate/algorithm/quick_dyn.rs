@@ -18,6 +18,8 @@ use crate::{
 };
 
 pub fn deflate_quick_dyn(stream: &mut DeflateStream, flush: DeflateFlush) -> BlockState {
+    let max_dist = stream.state.max_dist();
+
     loop {
         if stream.state.lookahead < MIN_LOOKAHEAD {
             fill_window(stream);
@@ -43,23 +45,20 @@ pub fn deflate_quick_dyn(stream: &mut DeflateStream, flush: DeflateFlush) -> Blo
                 str_val,
             ) as usize;
 
-            if hash_head < strstart && strstart - hash_head <= state.max_dist() {
-                let m: &[u8; STD_MAX_MATCH] = first_chunk(&window[hash_head..]).unwrap();
+            if hash_head < strstart && strstart - hash_head <= max_dist {
+                let m: &[u8; MIN_LOOKAHEAD] = first_chunk(&window[hash_head..]).unwrap();
                 if str_val == u32::from_le_bytes([m[0], m[1], m[2], m[3]]) {
-                    let mut match_len =
-                        crate::deflate::compare256::compare256_quick_slice(&cur[2..], &m[2..]) + 2;
-                    if match_len >= WANT_MIN_MATCH {
-                        match_len = Ord::min(match_len, state.lookahead);
-                        match_len = Ord::min(match_len, STD_MAX_MATCH);
-                        let bflush =
-                            state.tally_dist(strstart - hash_head, match_len - STD_MIN_MATCH);
-                        state.lookahead -= match_len;
-                        state.strstart += match_len;
-                        if bflush {
-                            flush_block!(stream, false);
-                        }
-                        continue;
+                    // The first 4 bytes are known to match, so count from the 5th.
+                    let rest =
+                        crate::deflate::compare256::compare256_quick_slice(&cur[4..], &m[4..]);
+                    let match_len = Ord::min(rest + 4, Ord::min(state.lookahead, STD_MAX_MATCH));
+                    let bflush = state.tally_dist(strstart - hash_head, match_len - STD_MIN_MATCH);
+                    state.lookahead -= match_len;
+                    state.strstart += match_len;
+                    if bflush {
+                        flush_block!(stream, false);
                     }
+                    continue;
                 }
             }
             str_val as u8
