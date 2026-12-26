@@ -588,6 +588,12 @@ pub fn prime(stream: &mut DeflateStream, mut bits: i32, value: i32) -> ReturnCod
         return ReturnCode::BufError;
     }
 
+    // House delta (rusty_zlib): like zlib, report a full pending buffer. Upstream panicked.
+    let full_bytes = (state.bit_writer.bits_valid as usize + bits as usize) / 8;
+    if full_bytes > state.bit_writer.pending.remaining() {
+        return ReturnCode::BufError;
+    }
+
     let mut put;
 
     loop {
@@ -1640,7 +1646,11 @@ enum DataType {
 }
 
 impl<'a> State<'a> {
-    /// Forget every earlier position, so that what follows cannot refer to it or depend on it.
+    /// Forget every earlier position, so that what follows cannot refer to it.
+    ///
+    /// The bytes of earlier data stay in the window. As in zlib-ng, the strings at the very end of
+    /// the input so far are hashed together with up to 3 bytes that lie past it, so when input
+    /// comes in pieces, old bytes there can still change which (valid) matches are found.
     fn clear_hash(&mut self) {
         self.head.as_mut_slice().fill(0);
         if let Some(h3) = &mut self.h3 {
@@ -1913,6 +1923,11 @@ impl<'a> State<'a> {
         self.bit_writer.bit_buffer = 0;
         self.bit_writer.bits_valid = 0;
         self.bit_writer.bits_used = 0;
+
+        // House delta (rusty_zlib): the bits of an open `deflate_quick` block are gone now, so the
+        // block is too. Upstream kept `block_open` over a reset, and the next stream then began
+        // without a block header, so that it could not be decoded.
+        self.block_open = 0;
 
         #[cfg(feature = "ZLIB_DEBUG")]
         {
@@ -2998,7 +3013,10 @@ pub fn deflate(stream: &mut DeflateStream, flush: DeflateFlush) -> ReturnCode {
             if !gzhead.name.is_null() {
                 // SAFETY: user satisfies precondition that gzhead.name is a C string.
                 let gzhead_name = unsafe { CStr::from_ptr(gzhead.name.cast()) };
+                // House delta (rusty_zlib): go on where the last call stopped. Upstream started
+                // over, so a field longer than the pending buffer was sent more than once.
                 let bytes = gzhead_name.to_bytes_with_nul();
+                let bytes = bytes.get(stream.state.gzindex..).unwrap_or(&[]);
                 if let ControlFlow::Break(err) = flush_bytes(stream, bytes) {
                     return err;
                 }
@@ -3013,6 +3031,7 @@ pub fn deflate(stream: &mut DeflateStream, flush: DeflateFlush) -> ReturnCode {
                 // SAFETY: user satisfies precondition that gzhead.name is a C string.
                 let gzhead_comment = unsafe { CStr::from_ptr(gzhead.comment.cast()) };
                 let bytes = gzhead_comment.to_bytes_with_nul();
+                let bytes = bytes.get(stream.state.gzindex..).unwrap_or(&[]);
                 if let ControlFlow::Break(err) = flush_bytes(stream, bytes) {
                     return err;
                 }
@@ -3024,6 +3043,15 @@ pub fn deflate(stream: &mut DeflateStream, flush: DeflateFlush) -> ReturnCode {
     if stream.state.status == Status::Hcrc {
         if let Some(gzhead) = stream.state.gzhead.as_ref() {
             if gzhead.hcrc != 0 {
+                // House delta (rusty_zlib): both bytes at once, as in zlib. `flush_bytes` updates
+                // the checksum, so after sending one byte the other would be lost.
+                if stream.state.bit_writer.pending.remaining() < 2 {
+                    flush_pending(stream);
+                    if !stream.state.bit_writer.pending.pending().is_empty() {
+                        stream.state.last_flush = -1;
+                        return ReturnCode::Ok;
+                    }
+                }
                 let bytes = (stream.adler as u16).to_le_bytes();
                 if let ControlFlow::Break(err) = flush_bytes(stream, &bytes) {
                     return err;
@@ -3767,6 +3795,125 @@ mod test {
     fn reverse_u16_matches_reverse_bits() {
         for x in 0..=u16::MAX {
             assert_eq!(super::reverse_u16(x), x.reverse_bits());
+        }
+    }
+
+    /// Compress `input` with `out_step` bytes of output space per call.
+    fn finish_in_steps(
+        stream: &mut DeflateStream,
+        input: &[u8],
+        out_step: usize,
+    ) -> std::vec::Vec<u8> {
+        let mut output = std::vec::Vec::new();
+        let mut buf = std::vec![0u8; out_step];
+        stream.next_in = input.as_ptr() as *mut u8;
+        stream.avail_in = input.len() as _;
+        loop {
+            stream.next_out = buf.as_mut_ptr();
+            stream.avail_out = buf.len() as _;
+            let err = deflate(stream, DeflateFlush::Finish);
+            output.extend_from_slice(&buf[..buf.len() - stream.avail_out as usize]);
+            match err {
+                ReturnCode::Ok => continue,
+                ReturnCode::StreamEnd => return output,
+                _ => panic!("{err:?}"),
+            }
+        }
+    }
+
+    /// `deflate_quick` keeps a block open between calls. A reset in that state must forget it.
+    #[test]
+    fn reset_forgets_an_open_block() {
+        // Long enough for `deflate_quick` to start a block without a flush.
+        let input = b"the quick brown fox, the quick brown dog. ".repeat(20);
+        let input = input.as_slice();
+
+        for level in 0..=9 {
+            let mut raw = z_stream::default();
+            assert_eq!(init(&mut raw, DeflateConfig::new(level)), ReturnCode::Ok);
+            let stream = unsafe { DeflateStream::from_stream_mut(&mut raw) }.unwrap();
+            let expect = finish_in_steps(stream, input, 2048);
+            reset(stream);
+
+            let mut lost = [0u8; 2048];
+            stream.next_in = input.as_ptr() as *mut u8;
+            stream.avail_in = input.len() as _;
+            stream.next_out = lost.as_mut_ptr();
+            stream.avail_out = lost.len() as _;
+            assert_eq!(deflate(stream, DeflateFlush::NoFlush), ReturnCode::Ok);
+            reset(stream);
+
+            assert_eq!(
+                finish_in_steps(stream, input, 2048),
+                expect,
+                "level {level}"
+            );
+            assert!(end(stream).is_ok());
+        }
+    }
+
+    #[test]
+    fn prime_with_a_full_pending_buffer() {
+        let mut raw = z_stream::default();
+        let config = DeflateConfig {
+            mem_level: 1,
+            ..DeflateConfig::new(6)
+        };
+        assert_eq!(init(&mut raw, config), ReturnCode::Ok);
+        let stream = unsafe { DeflateStream::from_stream_mut(&mut raw) }.unwrap();
+
+        let capacity = stream.state.bit_writer.pending.capacity();
+        for _ in 0..capacity / 2 {
+            assert_eq!(prime(stream, 16, 0x1234), ReturnCode::Ok);
+        }
+        assert_eq!(stream.pending(), (capacity, 0));
+        assert_eq!(prime(stream, 7, 1), ReturnCode::Ok);
+        assert_eq!(prime(stream, 1, 1), ReturnCode::BufError);
+        assert_eq!(stream.pending(), (capacity, 7));
+        assert!(end(stream).is_ok());
+    }
+
+    /// A gzip header field longer than the pending buffer (512 bytes at `mem_level` 1), written
+    /// with little output space, must be sent once.
+    #[test]
+    fn long_gzip_header_fields_in_small_steps() {
+        // Lengths around the point where the header checksum meets the end of the buffer.
+        for comment_len in 0..520 {
+            let mut name = [b'n'; 900];
+            name[899] = 0;
+            let mut comment = [b'c'; 521];
+            comment[comment_len] = 0;
+
+            let mut header = gz_header {
+                name: name.as_mut_ptr(),
+                comment: comment.as_mut_ptr(),
+                hcrc: 1,
+                ..gz_header::default()
+            };
+
+            let mut raw = z_stream::default();
+            let config = DeflateConfig {
+                window_bits: 25,
+                mem_level: 1,
+                ..DeflateConfig::new(6)
+            };
+            assert_eq!(init(&mut raw, config), ReturnCode::Ok);
+            let stream = unsafe { DeflateStream::from_stream_mut(&mut raw) }.unwrap();
+            let err = unsafe { set_header(stream, Some(&mut header)) };
+            assert_eq!(err, ReturnCode::Ok);
+            let output = finish_in_steps(stream, b"hello", 7);
+            assert!(end(stream).is_ok());
+
+            let end = 10 + name.len() + comment_len + 1;
+            assert_eq!(output[10..][..name.len()], name);
+            assert_eq!(output[10 + name.len()..end], comment[..=comment_len]);
+            let crc = crc32(0, &output[..end]) as u16;
+            assert_eq!(output[end..][..2], crc.to_le_bytes(), "{comment_len}");
+
+            let config = crate::inflate::InflateConfig { window_bits: 31 };
+            let mut back = [0u8; 16];
+            let (back, err) = crate::inflate::decompress_slice(&mut back, &output, config);
+            assert_eq!((back as &[u8], err), (&b"hello"[..], ReturnCode::Ok));
         }
     }
 
