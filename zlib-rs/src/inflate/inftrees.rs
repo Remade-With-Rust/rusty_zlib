@@ -49,7 +49,7 @@ pub(crate) fn inflate_table(
     // number of codes of each length
     let mut count = [0u16; MAX_BITS + 1];
 
-    // Count every length, zeros included (`count[0]` is never read below), so the loop over
+    // Count every length, zeros included, so the loop over
     // up to 320 lengths has no data-dependent branch; then find the shortest and longest used
     // length from the 15-entry histogram. Same min/max as tracking them per symbol.
     for &len in lens {
@@ -99,19 +99,17 @@ pub(crate) fn inflate_table(
 
     /* generate offsets into symbol table for each length for sorting */
 
-    // offsets in table for each length
+    // offsets in table for each length; unused symbols (length 0) sort to the front
     let mut offs = [0u16; MAX_BITS + 1];
-    for len in 1..MAX_BITS {
+    for len in 0..MAX_BITS {
         offs[len + 1] = offs[len] + count[len];
     }
 
     /* sort symbols by length, by symbol order within each length */
     for (sym, len) in lens.iter().copied().enumerate() {
-        if len != 0 {
-            let offset = offs[len as usize];
-            offs[len as usize] += 1;
-            work[offset as usize] = sym as u16;
-        }
+        let offset = &mut offs[usize::from(len)];
+        work[usize::from(*offset)] = sym as u16;
+        *offset += 1;
     }
 
     let (base, extra, match_) = match codetype {
@@ -132,7 +130,7 @@ pub(crate) fn inflate_table(
     }
 
     let mut huff = 0; // starting code
-    let mut sym = 0;
+    let mut sym = usize::from(count[0]); // the first used symbol in `work`
     let mut len = min;
     let mut next = 0usize; // index into `table`
     let mut curr = root;
@@ -140,20 +138,28 @@ pub(crate) fn inflate_table(
     let mut low = usize::MAX; // trigger new subtable when len > root
     let mask = used - 1; /* mask for comparing low */
 
+    let mut todo = count[len]; // codes of length `len` that are left
+
+    // The number of entries at `next` that are done. A code of n bits owns every index whose low
+    // n bits equal it, and codes come shortest first. So each code is stored once, in a table of
+    // 2^n entries, and the table is doubled by copying when the codes get longer.
+    let mut size = 1usize << min;
+
     // process all codes and make table entries
     'outer: loop {
         // create table entry
-        let here = if work[sym] >= match_ {
+        let symbol = work[sym];
+        let here = if symbol >= match_ {
             Code {
                 bits: (len - drop_) as u8,
-                op: extra[(work[sym] - match_) as usize],
-                val: base[(work[sym] - match_) as usize],
+                op: extra[usize::from(symbol - match_)],
+                val: base[usize::from(symbol - match_)],
             }
-        } else if work[sym] + 1 < match_ {
+        } else if symbol + 1 < match_ {
             Code {
                 bits: (len - drop_) as u8,
                 op: 0,
-                val: work[sym],
+                val: symbol,
             }
         } else {
             Code {
@@ -163,19 +169,7 @@ pub(crate) fn inflate_table(
             }
         };
 
-        // replicate for those indices with low len bits equal to huff
-        let incr = 1 << (len - drop_);
-        let mut fill = 1 << curr;
-        let min = fill;
-
-        loop {
-            fill -= incr;
-            table[next + (huff >> drop_) + fill] = here;
-
-            if fill == 0 {
-                break;
-            }
-        }
+        table[next + (huff >> drop_)] = here;
 
         // backwards increment the len-bit code huff (zlib's loop: clear the run of set bits
         // from the top of the len-bit field down, then set the first clear one)
@@ -191,12 +185,16 @@ pub(crate) fn inflate_table(
 
         // go to next symbol, update count, len
         sym += 1;
-        count[len] -= 1;
-        if count[len] == 0 {
+        todo -= 1;
+        if todo == 0 {
             if len == max {
                 break 'outer;
             }
             len = lens[work[sym] as usize] as usize;
+            todo = count[len];
+
+            // the last code of the table at `next` leaves it at its full size
+            size = double(table, next, size, 1 << Ord::min(len - drop_, curr));
         }
 
         // create new sub-table if needed
@@ -207,10 +205,11 @@ pub(crate) fn inflate_table(
             }
 
             /* increment past last table */
-            next += min; /* here min is 1 << curr */
+            next += 1 << curr;
 
             /* determine length of next table */
             curr = len - drop_;
+            count[len] = todo;
             let mut left = 1 << curr;
             while curr + drop_ < max {
                 left -= count[curr + drop_] as i32;
@@ -220,6 +219,8 @@ pub(crate) fn inflate_table(
                 curr += 1;
                 left <<= 1;
             }
+
+            size = 1 << (len - drop_);
 
             /* check for enough space */
             used += 1usize << curr;
@@ -242,6 +243,8 @@ pub(crate) fn inflate_table(
         }
     }
 
+    double(table, next, size, 1 << curr);
+
     /* fill in remaining table entry if code is incomplete (guaranteed to have
     at most one remaining entry, since if the code is incomplete, the
     maximum code length that was allowed to get this far is one bit) */
@@ -257,6 +260,16 @@ pub(crate) fn inflate_table(
 
     /* set return parameters */
     InflateTable::Success { root, used }
+}
+
+/// Repeats the `size` entries at `next` until there are `full` of them. Both are powers of two.
+#[inline(always)]
+fn double(table: &mut [Code], next: usize, mut size: usize, full: usize) -> usize {
+    while size < full {
+        table.copy_within(next..next + size, next + size);
+        size *= 2;
+    }
+    size
 }
 
 #[cfg(test)]
@@ -283,6 +296,89 @@ mod test {
         let bits = 1;
         let ret = inflate_table(CodeType::Dists, &lens[..16], &mut next, bits, &mut work);
         assert_eq!(ret, InflateTable::EnoughIsNotEnough);
+    }
+
+    /// Every index of the table must resolve to the symbol whose canonical code (RFC 1951, 3.2.2)
+    /// is in its low bits.
+    #[test]
+    fn tables_match_canonical_codes() {
+        let mut seed = 1u32;
+        let mut random = |n: usize| {
+            seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+            (seed >> 16) as usize % n
+        };
+
+        for round in 0..if cfg!(miri) { 5 } else { 2000 } {
+            // Split random leaves of a code tree, then hand the lengths to random symbols.
+            let (kind, symbols, bits) = [(0, 19, 7), (1, 286, 10), (2, 30, 9)][round % 3];
+            let deepest = if kind == 0 { 7 } else { 15 };
+            let mut lens = std::vec![0u16; symbols];
+            (lens[0], lens[1]) = (1, 1);
+            for used in 2..2 + random(symbols - 1) {
+                // favour the newest leaf now and then, for long codes
+                let leaf = if random(3) == 0 {
+                    used - 1
+                } else {
+                    random(used)
+                };
+                if lens[leaf] == deepest {
+                    break;
+                }
+                lens[leaf] += 1;
+                lens[used] = lens[leaf];
+            }
+            for i in (1..symbols).rev() {
+                lens.swap(i, random(i + 1));
+            }
+
+            let codetype = [CodeType::Codes, CodeType::Lens, CodeType::Dists];
+            let codetype = codetype.into_iter().nth(kind).unwrap();
+            let stale = Code {
+                op: 0xEE,
+                bits: 0xEE,
+                val: 0xEEEE,
+            };
+            let mut table = [stale; crate::ENOUGH_LENS];
+            let mut work = [0xEEEE; 288];
+            let InflateTable::Success { root, used } =
+                inflate_table(codetype, &lens, &mut table, bits, &mut work)
+            else {
+                panic!("{lens:?} is a complete code");
+            };
+
+            let longest = usize::from(*lens.iter().max().unwrap());
+            let mut resolved = 0;
+            let mut code = 0u16;
+            for len in 1..=longest {
+                for (sym, _) in lens.iter().enumerate().filter(|(_, l)| **l == len as u16) {
+                    let reversed = usize::from(code.reverse_bits() >> (16 - len));
+                    let (op, val) = match (kind, sym) {
+                        (0, _) | (1, 0..=255) => (0, sym as u16),
+                        (1, 256) => (96, 0),
+                        (1, _) => (LEXT[sym - 257], LBASE[sym - 257]),
+                        _ => (DEXT[sym], DBASE[sym]),
+                    };
+                    for high in 0..1 << (longest - len) {
+                        let index = reversed | high << len;
+                        let mut here = table[index & ((1 << root) - 1)];
+                        let mut bits = here.bits;
+                        if len > root {
+                            assert_eq!(usize::from(here.bits), root);
+                            let sub = (index >> root) & ((1 << here.op) - 1);
+                            here = table[usize::from(here.val) + sub];
+                            bits += here.bits;
+                        }
+                        assert_eq!((here.op, here.val, usize::from(bits)), (op, val, len));
+                        resolved += 1;
+                    }
+                    code += 1;
+                }
+                code <<= 1;
+            }
+            assert_eq!(resolved, 1 << longest);
+            assert!(table[..used].iter().all(|c| *c != stale));
+            assert!(table[used..].iter().all(|c| *c == stale));
+        }
     }
 
     fn build_fixed_length_table(work: &mut [u16]) -> [Code; 512] {
