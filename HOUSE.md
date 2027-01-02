@@ -150,6 +150,12 @@ disco-ontology, which must match Python byte for byte.
 The default (zlib-ng) path is untouched: `bench/upstream-diff` still reports
 6,336 identical cases.
 
+### 0.1.7: the licence text is in the package (2027-01-02)
+
+The published 0.1.6 package held a `LICENSE` file with only the text `../LICENSE`. The file was a symbolic link in
+git, and packaging on Windows stored the link and not the text. `LICENSE` is now a real file in every crate. No code
+changed.
+
 ### 0.1.6: readers, writers and one-shot helpers (2026-12-26)
 
 Issue #2: what the Freehold apps needed to drop flate2. The scope comes from a count of every flate2
